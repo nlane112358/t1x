@@ -15,4 +15,4 @@ jobs:
       - uses: actions/checkout@v6
       - run: docker compose config --no-interpolate --quiet
       - run: bash -n gateway/entrypoint.sh
-      - run: cargo test --locked --manifest-path daemon/Cargo.toml
+      - run: cargo test --locked --manifest-path trader/Cargo.toml

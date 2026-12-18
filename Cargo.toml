@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "trader",
+    "engine",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

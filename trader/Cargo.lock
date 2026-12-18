@@ -164,14 +164,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ibkr-daemon"
-version = "0.1.0"
-dependencies = [
- "ibapi",
- "signal-hook",
-]
-
-[[package]]
 name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -576,6 +568,14 @@ dependencies = [
  "serde-xml-rs",
  "time",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "tx1-trader"
+version = "0.1.0"
+dependencies = [
+ "ibapi",
+ "signal-hook",
 ]
 
 [[package]]

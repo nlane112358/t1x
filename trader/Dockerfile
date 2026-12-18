@@ -12,8 +12,8 @@ RUN touch src/main.rs && cargo build --release
 
 FROM debian:bookworm-slim
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin trader
-COPY --from=builder /src/target/release/ibkr-daemon /usr/local/bin/ibkr-daemon
+COPY --from=builder /src/target/release/tx1-trader /usr/local/bin/tx1-trader
 
 USER trader
 # Exec-from ENTRYPOINT so Docker's SIGTERM reaches your signal-hook handler directly 
-ENTRYPOINT ["/usr/local/bin/ibkr-daemon"]
+ENTRYPOINT ["/usr/local/bin/tx1-trader"]

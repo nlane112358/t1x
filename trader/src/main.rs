@@ -14,8 +14,10 @@ fn main() {
     let shutdown = Shutdown::install().expect("failed to register signal handler");
 
     eprintln!(
-        "daemon starting (target={}, client_id={})",
-        cfg.addr, cfg.client_id
+        "{} starting (target={}, client_id={})",
+        env!("CARGO_PKG_NAME"),
+        cfg.addr,
+        cfg.client_id
     );
 
     let mut backoff_secs = 2u64;
