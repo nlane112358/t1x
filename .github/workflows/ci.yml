@@ -11,8 +11,24 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v6
-      - run: docker compose config --no-interpolate --quiet
-      - run: bash -n gateway/entrypoint.sh
-      - run: cargo test --locked --manifest-path trader/Cargo.toml
+
+      - name: Validate Docker Compose
+        run: docker compose config --no-interpolate --quiet
+
+      - name: Validate gateway script
+        run: bash -n gateway/entrypoint.sh
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Build trader image
+        run: docker compose build daemon

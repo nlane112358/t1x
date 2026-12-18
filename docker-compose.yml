@@ -17,7 +17,9 @@ services:
       - "127.0.0.1:5900:5900"
 
   daemon:
-    build: ./trader
+    build:
+      context: .
+      dockerfile: trader/Dockerfile
     restart: unless-stopped
     depends_on:
       - ib-gateway

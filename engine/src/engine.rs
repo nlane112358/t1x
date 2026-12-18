@@ -130,12 +130,12 @@ impl<S: Strategy> Engine<S> {
             return vec![];
         };
 
-        let Some(action) = execution::plan(self.portfolio.position(), target) else {
+        let Some(order) = execution::plan(self.portfolio.position(), target) else {
             return vec![];
         };
 
         self.order_pending = true;
 
-        vec![action]
+        vec![Action::Submit(order)]
     }
 }

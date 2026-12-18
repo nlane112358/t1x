@@ -1,0 +1,9 @@
+.git
+.github
+.env
+.env.*
+target
+**/target
+.DS_Store
+gateway
+README.md

@@ -1,11 +1,20 @@
 use crate::types::{Order, Quantity, Side, Target};
 
+// -----------------------------------------------------------------------------
+// Execution actions
+// -----------------------------------------------------------------------------
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Submit(Order),
 }
 
-pub fn plan(position: Quantity, target: Target) -> Option<Action> {
+// -----------------------------------------------------------------------------
+// Execution planning
+// -----------------------------------------------------------------------------
+
+/// Calculate the order required to reach the target position.
+pub fn plan(position: Quantity, target: Target) -> Option<Order> {
     if position < 0 || target.quantity < 0 {
         return None;
     }
@@ -18,8 +27,8 @@ pub fn plan(position: Quantity, target: Target) -> Option<Action> {
 
     let side = if delta > 0 { Side::Buy } else { Side::Sell };
 
-    Some(Action::Submit(Order {
+    Some(Order {
         side,
         quantity: delta.abs(),
-    }))
+    })
 }

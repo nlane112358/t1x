@@ -1,15 +1,8 @@
 [package]
-name = "tx1-trader"
+name = "t1x-trader"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 
 [dependencies]
-t1x-engine = { path = "../engine" }
-
 ibapi = { version = "6.2", default-features = false, features = ["sync"] }
 signal-hook = "0.3"
-
-[profile.release]
-lto = true
-codegen-units = 1
-strip = true

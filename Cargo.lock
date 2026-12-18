@@ -486,6 +486,14 @@ name = "t1x-engine"
 version = "0.1.0"
 
 [[package]]
+name = "t1x-trader"
+version = "0.1.0"
+dependencies = [
+ "ibapi",
+ "signal-hook",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,15 +580,6 @@ dependencies = [
  "serde-xml-rs",
  "time",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "tx1-trader"
-version = "0.1.0"
-dependencies = [
- "ibapi",
- "signal-hook",
- "t1x-engine",
 ]
 
 [[package]]
