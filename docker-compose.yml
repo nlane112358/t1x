@@ -1,0 +1,28 @@
+services:
+  ib-gateway: 
+    build: ./gateway
+    platform: linux/amd64
+    restart: unless-stopped
+    environment: 
+      TWS_USERID: ${TWS_USERID}
+      TWS_PASSWORD: ${TWS_PASSWORD}
+      TRADING_MODE: ${TRADING_MODE:-paper}
+      READ_ONLY_API: ${READ_ONLY_API:-no}
+      AUTO_RESTART_TIME: ${AUTO_RESTART_TIME:-11:59 PM}
+      TIME_ZONE: ${TIME_ZONE:-Europe/London}
+      VNC_PASSWORD: ${VNC_PASSWORD:-}
+    ports:
+      # Uncomment only if you also want to run `cargo run` from your Mac/host:
+      # - "127.0.0.1:4002:4004"
+      - "127.0.0.1:5900:5900"
+
+  daemon:
+    build: ./daemon
+    restart: unless-stopped
+    depends_on:
+      - ib-gateway
+    environment:
+      # Match relay port to TRADING_MODE: 4004 for paper, 4003 for live
+      IB_ADDR: ib-gateway:4004
+      IB_CLIENT_ID: ${IB_CLIENT_ID:-100}
+      IB_SYMBOL: ${IB_SYMBOL:-AAPL}
