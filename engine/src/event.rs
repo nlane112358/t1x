@@ -1,5 +1,5 @@
 use crate::{
-    order::OrderId,
+    order::{OrderId, WorkingOrder},
     types::{Bar, Quantity},
 };
 
@@ -34,14 +34,13 @@ pub enum Event {
 
     Reconciled {
         position: Quantity,
-        has_working_order: bool,
+        working_order: Option<WorkingOrder>,
+        next_order_id: OrderId,
     },
 
-    OrderCompleted {
-        position: Quantity,
-    },
+    Order(OrderEvent),
 
-    OrderRejected,
+    CancelRequested,
 
     Disconnected,
 

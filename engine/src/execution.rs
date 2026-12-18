@@ -1,4 +1,7 @@
-use crate::types::{Order, Quantity, Side, Target};
+use crate::{
+    order::OrderId,
+    types::{Order, Quantity, Side, Target},
+};
 
 // -----------------------------------------------------------------------------
 // Execution actions
@@ -6,14 +9,15 @@ use crate::types::{Order, Quantity, Side, Target};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    Submit(Order),
+    Submit { id: OrderId, order: Order },
+
+    Cancel { id: OrderId },
 }
 
 // -----------------------------------------------------------------------------
 // Execution planning
 // -----------------------------------------------------------------------------
 
-/// Calculate the order required to reach the target position.
 pub fn plan(position: Quantity, target: Target) -> Option<Order> {
     if position < 0 || target.quantity < 0 {
         return None;
