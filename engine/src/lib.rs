@@ -7,7 +7,7 @@ mod risk;
 mod strategy;
 mod types;
 
-pub use engine::{Engine, EngineState};
+pub use engine::{Engine, EngineState, HaltReason, ReconcileReason};
 pub use event::{Event, OrderEvent, OrderUpdate};
 pub use execution::{Action, plan};
 pub use order::{OrderError, OrderId, OrderStatus, WorkingOrder};

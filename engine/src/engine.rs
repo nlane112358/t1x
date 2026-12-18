@@ -1,16 +1,16 @@
+use std::collections::VecDeque;
+
 use crate::{
-    event::{Event, OrderEvent},
+    event::{Event, OrderEvent, OrderUpdate},
     execution::{self, Action},
-    order::{OrderId, OrderStatus, WorkingOrder},
+    order::{OrderError, OrderId, OrderStatus, WorkingOrder},
     portfolio::Portfolio,
     risk::RiskLimits,
     strategy::Strategy,
     types::{Bar, Quantity, Side, Target},
 };
 
-// -----------------------------------------------------------------------------
-// Engine state
-// -----------------------------------------------------------------------------
+const HISTORY_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineState {
@@ -19,314 +19,291 @@ pub enum EngineState {
     Halted,
 }
 
-// -----------------------------------------------------------------------------
-// Engine
-// -----------------------------------------------------------------------------
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaltReason {
+    Manual,
+    RiskLimitExceeded,
+    OrderRejected(OrderId),
+    InvalidPosition,
+    InvalidReconciliation,
+    OrderIdExhausted,
+    PortfolioError,
+    InvalidOrder(OrderError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileReason {
+    Startup,
+    Disconnected,
+    UnexpectedOrder(OrderId),
+    ConflictingHistory(OrderId),
+    InvalidUpdate(OrderId, OrderError),
+    InvalidSnapshot,
+    PortfolioError,
+}
 
 pub struct Engine<S: Strategy> {
     strategy: S,
     portfolio: Portfolio,
     risk: RiskLimits,
-
-    state: EngineState,
+    // A new snapshot can restore accounting without lifting a halt.
+    halt: Option<HaltReason>,
+    recovery: Option<ReconcileReason>,
     target: Option<Target>,
-
     working_order: Option<WorkingOrder>,
     next_order_id: OrderId,
+    cancel_intent: Option<OrderId>,
+    recent: VecDeque<WorkingOrder>,
 }
-
-// -----------------------------------------------------------------------------
-// Construction
-// -----------------------------------------------------------------------------
 
 impl<S: Strategy> Engine<S> {
     pub fn new(strategy: S, risk: RiskLimits) -> Self {
         Self {
             strategy,
-            portfolio: Portfolio::default(),
             risk,
-
-            state: EngineState::Reconciling,
+            portfolio: Portfolio::default(),
+            halt: None,
+            recovery: Some(ReconcileReason::Startup),
             target: None,
-
             working_order: None,
             next_order_id: OrderId(1),
+            cancel_intent: None,
+            recent: VecDeque::new(),
         }
     }
-}
 
-// -----------------------------------------------------------------------------
-// Queries
-// -----------------------------------------------------------------------------
-
-impl<S: Strategy> Engine<S> {
     pub fn state(&self) -> EngineState {
-        self.state
+        if self.halt.is_some() {
+            EngineState::Halted
+        } else if self.recovery.is_some() {
+            EngineState::Reconciling
+        } else {
+            EngineState::Ready
+        }
     }
-
+    pub fn halt_reason(&self) -> Option<HaltReason> {
+        self.halt
+    }
+    pub fn reconcile_reason(&self) -> Option<ReconcileReason> {
+        self.recovery
+    }
     pub fn portfolio(&self) -> &Portfolio {
         &self.portfolio
     }
-
     pub fn working_order(&self) -> Option<&WorkingOrder> {
         self.working_order.as_ref()
     }
-
     pub fn target(&self) -> Option<Target> {
         self.target
     }
-}
 
-// -----------------------------------------------------------------------------
-// Event handling
-// -----------------------------------------------------------------------------
-
-impl<S: Strategy> Engine<S> {
     pub fn on_event(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::Reconciled {
                 position,
                 working_order,
                 next_order_id,
-            } => {
-                self.reconcile(position, working_order, next_order_id);
-            }
-
-            Event::Bar(bar) => {
-                return self.on_bar(bar);
-            }
-
-            Event::Order(event) => {
-                self.on_order(event);
-            }
-
-            Event::CancelRequested => {
-                return self.request_cancel();
-            }
-
-            Event::Disconnected => {
-                self.disconnect();
-            }
-
-            Event::Halt => {
-                self.halt();
-            }
+            } => self.reconcile(position, working_order, next_order_id),
+            Event::Bar(bar) => return self.on_bar(bar),
+            Event::Order(event) => self.on_order(event),
+            Event::CancelRequested => self.cancel_intent = self.working_order.map(|o| o.id()),
+            Event::Disconnected => self.suspend(ReconcileReason::Disconnected),
+            Event::Halt => self.stop(HaltReason::Manual),
         }
-
-        vec![]
+        self.cancel_if_needed()
     }
-}
 
-// -----------------------------------------------------------------------------
-// Reconciliation
-// -----------------------------------------------------------------------------
-
-impl<S: Strategy> Engine<S> {
-    fn reconcile(
-        &mut self,
-        position: Quantity,
-        working_order: Option<WorkingOrder>,
-        next_order_id: OrderId,
-    ) {
-        if self.state == EngineState::Halted {
-            return;
-        }
-
-        // Reconciliation must begin from a suspended state.
-        if self.state != EngineState::Reconciling {
-            self.halt();
-            return;
-        }
-
-        if position < 0 || position > self.risk.max_position {
-            self.halt();
-            return;
-        }
-
-        if let Some(order) = working_order {
-            if order.is_terminal() || order.id().0 >= next_order_id.0 {
-                self.halt();
-                return;
-            }
-
-            // Validate exposure if the outstanding order fills completely.
-            let projected = match order.order().side {
-                Side::Buy => position.checked_add(order.remaining()),
-                Side::Sell => position.checked_sub(order.remaining()),
-            };
-
-            let Some(projected) = projected else {
-                self.halt();
-                return;
-            };
-
-            if projected < 0 || projected > self.risk.max_position {
-                self.halt();
-                return;
-            }
-        }
-
-        self.portfolio.set_position(position);
-        self.working_order = working_order;
-
-        // Never reuse an identifier allocated during this process.
-        self.next_order_id = OrderId(self.next_order_id.0.max(next_order_id.0));
-
+    fn suspend(&mut self, reason: ReconcileReason) {
+        self.recovery = Some(reason);
         self.target = None;
-        self.state = EngineState::Ready;
+    }
+
+    fn stop(&mut self, reason: HaltReason) {
+        self.halt.get_or_insert(reason);
+        self.target = None;
     }
 }
 
-// -----------------------------------------------------------------------------
-// Market data
-// -----------------------------------------------------------------------------
+fn projected(position: Quantity, order: WorkingOrder) -> Option<Quantity> {
+    match order.order().side {
+        Side::Buy => position.checked_add(order.remaining()),
+        Side::Sell => position.checked_sub(order.remaining()),
+    }
+}
 
 impl<S: Strategy> Engine<S> {
+    // The snapshot position must already include all reported fills.
+    fn reconcile(&mut self, position: Quantity, working: Option<WorkingOrder>, next: OrderId) {
+        if self.recovery.is_none() {
+            self.stop(HaltReason::InvalidReconciliation);
+            return;
+        }
+        if let Err(reason) = self.validate_snapshot(position, working, next) {
+            self.suspend(ReconcileReason::InvalidSnapshot);
+            self.stop(reason);
+            return;
+        }
+        self.portfolio.set_position(position);
+        self.working_order = working;
+        self.next_order_id = OrderId(next.0.max(self.next_order_id.0));
+        self.target = None;
+        self.recovery = None;
+        if working.map(|o| o.id()) != self.cancel_intent {
+            self.cancel_intent = None;
+        }
+    }
+
+    fn validate_snapshot(
+        &self,
+        position: Quantity,
+        working: Option<WorkingOrder>,
+        next: OrderId,
+    ) -> Result<(), HaltReason> {
+        if position < 0 {
+            return Err(HaltReason::InvalidPosition);
+        }
+        if position > self.risk.max_position {
+            return Err(HaltReason::RiskLimitExceeded);
+        }
+        let Some(order) = working else { return Ok(()) };
+        if order.is_terminal()
+            || order.id().0 >= next.0
+            || self.recent.iter().any(|old| old.id() == order.id())
+        {
+            return Err(HaltReason::InvalidReconciliation);
+        }
+        if self.working_order.is_some_and(|old| {
+            old.id() == order.id()
+                && (old.order() != order.order() || old.filled() > order.filled())
+        }) {
+            return Err(HaltReason::InvalidReconciliation);
+        }
+        if !matches!(projected(position,order), Some(q) if q>=0 && q<=self.risk.max_position) {
+            return Err(HaltReason::RiskLimitExceeded);
+        }
+        Ok(())
+    }
+
     fn on_bar(&mut self, bar: Bar) -> Vec<Action> {
-        if self.state != EngineState::Ready {
+        if self.state() != EngineState::Ready || !bar.close.is_finite() || bar.close <= 0.0 {
             return vec![];
         }
-
-        if !bar.close.is_finite() || bar.close <= 0.0 {
-            return vec![];
-        }
-
         if let Some(target) = self.strategy.on_bar(&bar, &self.portfolio) {
             if !self.risk.allows(target) {
-                self.halt();
-                return vec![];
+                self.stop(HaltReason::RiskLimitExceeded);
+                return self.cancel_if_needed();
             }
-
             self.target = Some(target);
         }
-
-        self.plan_actions()
-    }
-}
-
-// -----------------------------------------------------------------------------
-// Order management
-// -----------------------------------------------------------------------------
-
-impl<S: Strategy> Engine<S> {
-    fn on_order(&mut self, event: OrderEvent) {
-        // A fresh reconciliation snapshot will restore broker state.
-        if self.state == EngineState::Reconciling {
-            return;
-        }
-
-        let Some(mut order) = self.working_order else {
-            self.disconnect();
-            return;
-        };
-
-        let delta = match order.on_event(event) {
-            Ok(delta) => delta,
-            Err(_) => {
-                self.disconnect();
-                return;
-            }
-        };
-
-        if delta > 0 {
-            let side = order.order().side;
-
-            if self.portfolio.apply_fill(side, delta).is_err() {
-                self.halt();
-                return;
-            }
-        }
-
-        let rejected = order.status() == OrderStatus::Rejected;
-
-        if order.is_terminal() {
-            self.working_order = None;
-        } else {
-            self.working_order = Some(order);
-        }
-
-        if rejected || self.portfolio.position() > self.risk.max_position {
-            self.halt();
-        }
-    }
-
-    fn request_cancel(&mut self) -> Vec<Action> {
-        if self.state == EngineState::Reconciling {
-            return vec![];
-        }
-
-        let Some(order) = self.working_order.as_mut() else {
-            return vec![];
-        };
-
-        if order.status() == OrderStatus::PendingCancel {
-            return vec![];
-        }
-
-        if order.request_cancel().is_err() {
-            return vec![];
-        }
-
-        vec![Action::Cancel { id: order.id() }]
-    }
-}
-
-// -----------------------------------------------------------------------------
-// Execution planning
-// -----------------------------------------------------------------------------
-
-impl<S: Strategy> Engine<S> {
-    fn plan_actions(&mut self) -> Vec<Action> {
-        if self.state != EngineState::Ready {
-            return vec![];
-        }
-
-        if self.working_order.is_some() {
-            return vec![];
-        }
-
         let Some(target) = self.target else {
             return vec![];
         };
-
+        if let Some(order) = self.working_order {
+            if projected(self.portfolio.position(), order) != Some(target.quantity) {
+                self.cancel_intent = Some(order.id());
+            }
+            return self.cancel_if_needed();
+        }
         let Some(order) = execution::plan(self.portfolio.position(), target) else {
             return vec![];
         };
-
         let id = self.next_order_id;
-
-        let Some(next_id) = id.0.checked_add(1) else {
-            self.halt();
+        let Some(next) = id.0.checked_add(1) else {
+            self.stop(HaltReason::OrderIdExhausted);
             return vec![];
         };
+        match WorkingOrder::new(id, order) {
+            Ok(working) => {
+                self.working_order = Some(working);
+                self.next_order_id = OrderId(next);
+                vec![Action::Submit { id, order }]
+            }
+            Err(err) => {
+                self.stop(HaltReason::InvalidOrder(err));
+                vec![]
+            }
+        }
+    }
 
-        let Ok(working_order) = WorkingOrder::new(id, order) else {
-            self.halt();
+    // Defer cancellation until acknowledgement or first fill. Never submit
+    // a replacement until the old order is terminal and a fresh bar arrives.
+    fn cancel_if_needed(&mut self) -> Vec<Action> {
+        if self.recovery.is_some() {
+            return vec![];
+        }
+        let Some(order) = self.working_order.as_mut() else {
             return vec![];
         };
+        if self.halt.is_none() && self.cancel_intent != Some(order.id()) {
+            return vec![];
+        }
+        if matches!(
+            order.status(),
+            OrderStatus::Submitted | OrderStatus::PartiallyFilled
+        ) && order.request_cancel().is_ok()
+        {
+            return vec![Action::Cancel { id: order.id() }];
+        }
+        vec![]
+    }
 
-        self.next_order_id = OrderId(next_id);
-        self.working_order = Some(working_order);
-
-        vec![Action::Submit { id, order }]
+    fn on_order(&mut self, event: OrderEvent) {
+        if self.recovery.is_some() {
+            return;
+        }
+        if let Some(old) = self.recent.iter().find(|o| o.id() == event.id) {
+            if !known_replay(*old, event.update) {
+                self.suspend(ReconcileReason::ConflictingHistory(event.id));
+            }
+            return;
+        }
+        let Some(mut order) = self.working_order.filter(|o| o.id() == event.id) else {
+            self.suspend(ReconcileReason::UnexpectedOrder(event.id));
+            return;
+        };
+        let delta = match order.on_event(event) {
+            Ok(delta) => delta,
+            Err(err) => {
+                self.suspend(ReconcileReason::InvalidUpdate(event.id, err));
+                return;
+            }
+        };
+        if delta > 0
+            && self
+                .portfolio
+                .apply_fill(order.order().side, delta)
+                .is_err()
+        {
+            self.suspend(ReconcileReason::PortfolioError);
+            self.stop(HaltReason::PortfolioError);
+            return;
+        }
+        if order.is_terminal() {
+            self.working_order = None;
+            self.cancel_intent = None;
+            if self.recent.len() == HISTORY_LIMIT {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(order);
+        } else {
+            self.working_order = Some(order);
+        }
+        if order.status() == OrderStatus::Rejected {
+            self.stop(HaltReason::OrderRejected(event.id));
+        }
+        if self.portfolio.position() > self.risk.max_position {
+            self.stop(HaltReason::RiskLimitExceeded);
+        }
     }
 }
 
-// -----------------------------------------------------------------------------
-// State management
-// -----------------------------------------------------------------------------
-
-impl<S: Strategy> Engine<S> {
-    fn disconnect(&mut self) {
-        if self.state != EngineState::Halted {
-            self.state = EngineState::Reconciling;
-        }
-
-        self.target = None;
-    }
-
-    fn halt(&mut self) {
-        self.state = EngineState::Halted;
-        self.target = None;
+// Conservative replay policy. A changed cumulative total or conflicting
+// terminal status needs a broker snapshot, even for a previously closed ID.
+fn known_replay(old: WorkingOrder, update: OrderUpdate) -> bool {
+    match update {
+        OrderUpdate::Submitted => old.status() != OrderStatus::Rejected,
+        OrderUpdate::Fill { cumulative_filled } => cumulative_filled == old.filled(),
+        OrderUpdate::Cancelled => old.status() == OrderStatus::Cancelled,
+        OrderUpdate::Rejected => old.status() == OrderStatus::Rejected,
     }
 }
