@@ -1,0 +1,15 @@
+[package]
+name = "ibkr-daemon"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Disable default async/Tokio stack; use blocking sockets + crossbeam channels
+ibapi = { version = "6.2", default-features = false, features = ["sync"] }
+# Lightweight POSIX SIGTERM/SIGINT flag for clean systemd shutdowns
+signal-hook = "0.3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
