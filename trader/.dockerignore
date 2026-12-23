@@ -1,0 +1,5 @@
+target/
+gateway/
+.env
+.git/
+docker-compose.yml

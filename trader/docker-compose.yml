@@ -1,0 +1,48 @@
+services:
+  ib-gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+      args:
+        IBG_MAJOR: "${IBG_MAJOR:-1050}"
+        IBG_SHA256: "${IBG_SHA256:-}"
+        ALLOW_UNVERIFIED_IBG: "${ALLOW_UNVERIFIED_IBG:-0}"
+    platform: linux/amd64
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      TWS_USERID: "${TWS_USERID:?set TWS_USERID in .env}"
+      TWS_PASSWORD: "${TWS_PASSWORD:?set TWS_PASSWORD in .env}"
+      TRADING_MODE: "${TRADING_MODE:-paper}"
+      READ_ONLY_API: "${READ_ONLY_API:-yes}"
+      AUTO_RESTART_TIME: "${AUTO_RESTART_TIME:-11:59 PM}"
+      TIME_ZONE: "${TIME_ZONE:-Etc/UTC}"
+      VNC_PASSWORD: "${VNC_PASSWORD:-}"
+    networks:
+      - ibkr
+
+  trader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - ib-gateway
+    environment:
+      IBKR_ADDR: "${IBKR_ADDR:-ib-gateway:4004}"
+      IBKR_CLIENT_ID: "${IBKR_CLIENT_ID:-1}"
+      IBKRD_SOCKET: /tmp/ibkrd.sock
+      RUST_LOG: "${RUST_LOG:-info}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ibkr
+
+networks:
+  ibkr:
+    driver: bridge
