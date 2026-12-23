@@ -1,15 +1,10 @@
-mod broker;
-mod config;
-mod ipc;
-mod state;
-
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{mpsc, watch};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::config::Config;
-use crate::state::DaemonSnapshot;
+use broker::config::Config;
+use broker::state::DaemonSnapshot;
 
 #[tokio::main]
 async fn main() {
@@ -29,14 +24,14 @@ async fn main() {
     let (state_tx, state_rx) = watch::channel(DaemonSnapshot::default());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let broker_task = tokio::spawn(broker::run(
+    let broker_task = tokio::spawn(broker::broker::run(
         cfg.clone(),
         cmd_rx,
         state_tx,
         shutdown_rx.clone(),
     ));
 
-    let ipc_task = tokio::spawn(ipc::run(
+    let ipc_task = tokio::spawn(broker::ipc::run(
         cfg.socket_path.clone(),
         cmd_tx,
         state_rx,

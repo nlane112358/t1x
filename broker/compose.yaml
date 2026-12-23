@@ -21,7 +21,7 @@ services:
     networks:
       - ibkr
 
-  trader:
+  broker:
     build:
       context: .
       dockerfile: Dockerfile

@@ -2,4 +2,5 @@ target/
 gateway/
 .env
 .git/
-docker-compose.yml
+tests/
+compose.yaml

@@ -55,10 +55,10 @@ AutoRestartTime=${AUTO_RESTART_TIME:-11:59 PM}
 ReloginAfterSecondFactorAuthenticationTimeout=yes
 CFG
 
-if grep -q '^TimeZone=' /home/trader/Jts/jts.ini; then
-    sed -i "s|^TimeZone=.*|TimeZone=${TIME_ZONE:-Etc/UTC}|" /home/trader/Jts/jts.ini
+if grep -q '^TimeZone=' /home/broker/Jts/jts.ini; then
+    sed -i "s|^TimeZone=.*|TimeZone=${TIME_ZONE:-Etc/UTC}|" /home/broker/Jts/jts.ini
 else
-    sed -i "/^\[Logon\]/a TimeZone=${TIME_ZONE:-Etc/UTC}" /home/trader/Jts/jts.ini
+    sed -i "/^\[Logon\]/a TimeZone=${TIME_ZONE:-Etc/UTC}" /home/broker/Jts/jts.ini
 fi
 
 rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
@@ -83,10 +83,10 @@ unset TWS_USERID TWS_PASSWORD VNC_PASSWORD
 socat "TCP-LISTEN:${RELAY_PORT},fork,reuseaddr" "TCP:127.0.0.1:${IB_PORT}" &
 CHILD_PIDS+=("$!")
 
-/home/trader/ibc/scripts/ibcstart.sh "${IBG_MAJOR}" -g \
-    --tws-path="/home/trader/Jts" \
-    --tws-settings-path="/home/trader/Jts" \
-    --ibc-path="/home/trader/ibc" \
+/home/broker/ibc/scripts/ibcstart.sh "${IBG_MAJOR}" -g \
+    --tws-path="/home/broker/Jts" \
+    --tws-settings-path="/home/broker/Jts" \
+    --ibc-path="/home/broker/ibc" \
     --ibc-ini="${RUNTIME_INI}" \
     --mode="${TRADING_MODE:-paper}" \
     --on2fatimeout=restart &

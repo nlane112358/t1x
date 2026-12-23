@@ -42,7 +42,6 @@ impl<T: Serialize> Response<T> {
         }
     }
 }
-
 impl Response<()> {
     fn err(msg: impl Into<String>) -> Self {
         Self {
@@ -175,48 +174,5 @@ where
         Ok(Ok(Err(err))) => serde_json::to_string(&Response::<()>::err(err)),
         Ok(Err(_)) => serde_json::to_string(&Response::<()>::err("broker unavailable")),
         Err(_) => serde_json::to_string(&Response::<()>::err("broker request timed out")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    async fn round_trip(path: &PathBuf, req: &str) -> serde_json::Value {
-        let stream = UnixStream::connect(path).await.unwrap();
-        let (reader, mut writer) = stream.into_split();
-        writer
-            .write_all(format!("{req}\n").as_bytes())
-            .await
-            .unwrap();
-
-        let mut line = String::new();
-        BufReader::new(reader).read_line(&mut line).await.unwrap();
-        serde_json::from_str(&line).unwrap()
-    }
-
-    #[tokio::test]
-    async fn ipc_health_and_offline_guard() {
-        let sock = std::env::temp_dir().join(format!("ibkrd-test-{}.sock", std::process::id()));
-        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
-        let (_state_tx, state_rx) = watch::channel(DaemonSnapshot::default());
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
-        let server = tokio::spawn(run(sock.clone(), cmd_tx, state_rx, shutdown_rx));
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        let health = round_trip(&sock, r#"{"cmd":"health"}"#).await;
-        assert_eq!(health["ok"], true);
-        assert_eq!(health["data"]["connected"], false);
-
-        let offline = round_trip(&sock, r#"{"cmd":"server_time"}"#).await;
-        assert_eq!(offline["ok"], false);
-
-        let bad = round_trip(&sock, r#"{"cmd":"nope"}"#).await;
-        assert_eq!(bad["ok"], false);
-
-        let _ = shutdown_tx.send(true);
-        server.await.unwrap().unwrap();
-        assert!(!sock.exists());
     }
 }

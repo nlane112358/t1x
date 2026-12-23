@@ -49,19 +49,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         xvfb socat x11vnc procps fontconfig \
         libfreetype6 libxext6 libxi6 libxrender1 libxtst6 \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 --shell /bin/bash trader \
-    && mkdir -p /home/trader/Jts/logs \
-    && chown -R trader:trader /home/trader/Jts
+    && useradd --create-home --uid 10001 --shell /bin/bash broker \
+    && mkdir -p /home/broker/Jts/logs \
+    && chown -R broker:broker /home/broker/Jts
 
 COPY --from=builder /usr/local/i4j_jres /usr/local/i4j_jres
-COPY --from=builder --chown=trader:trader /opt/Jts /home/trader/Jts
-COPY --from=builder --chown=trader:trader /opt/ibc /home/trader/ibc
+COPY --from=builder --chown=broker:broker /opt/Jts /home/broker/Jts
+COPY --from=builder --chown=broker:broker /opt/ibc /home/broker/ibc
 
-COPY --chown=trader:trader jts.ini /home/trader/Jts/jts.ini
+COPY --chown=broker:broker jts.ini /home/broker/Jts/jts.ini
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
-USER trader
-WORKDIR /home/trader
+USER broker
+WORKDIR /home/broker
 
 EXPOSE 4003 4004 5900
 
