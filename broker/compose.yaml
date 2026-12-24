@@ -25,6 +25,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        TWS_API_VERSION: "${TWS_API_VERSION:-1050.02}"
+    platform: linux/amd64
     restart: unless-stopped
     depends_on:
       - ib-gateway
@@ -32,7 +35,7 @@ services:
       IBKR_ADDR: "${IBKR_ADDR:-ib-gateway:4004}"
       IBKR_CLIENT_ID: "${IBKR_CLIENT_ID:-1}"
       IBKRD_SOCKET: /tmp/ibkrd.sock
-      RUST_LOG: "${RUST_LOG:-info}"
+      SPDLOG_LEVEL: "${SPDLOG_LEVEL:-info}"
     read_only: true
     tmpfs:
       - /tmp

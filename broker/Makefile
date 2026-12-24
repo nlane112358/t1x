@@ -1,10 +1,12 @@
 .DEFAULT_GOAL := help
 
-SERVICE        ?= broker
-IBKR_ADDR      ?= 127.0.0.1:4002
-IBKR_CLIENT_ID ?= 1
-IBKRD_SOCKET   ?= /tmp/ibkrd.sock
-RUST_LOG       ?= info
+SERVICE         ?= broker
+IBKR_ADDR       ?= 127.0.0.1:4002
+IBKR_CLIENT_ID  ?= 1
+IBKRD_SOCKET    ?= /tmp/ibkrd.sock
+SPDLOG_LEVEL    ?= info
+TWS_API_VERSION ?= 1050.02
+TWS_API_ROOT    ?= $(HOME)/IBJts
 
 IBG_URL := https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-linux-x64.sh
 SHA256  := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256)
@@ -19,7 +21,7 @@ define query
 	@printf '{"cmd":"%s"}\n' '$(1)' | $(IPC)
 endef
 
-.PHONY: help up down logs sha health positions refresh time run test lint fmt clean
+.PHONY: help up down logs sha build health positions refresh time run clean
 
 help:
 	@awk 'BEGIN {FS = ":.*## "} \
@@ -27,6 +29,9 @@ help:
 	  /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 ##@ Stack
+build: ## Build the C++ broker image
+	docker compose build broker
+
 up: ## Build and start IB Gateway + broker
 	docker compose up -d --build
 
@@ -53,19 +58,11 @@ time: ## IB Gateway server time
 	$(call query,server_time)
 
 ##@ Dev
-run: ## Run broker locally outside Docker
-	IBKR_ADDR=$(IBKR_ADDR) IBKR_CLIENT_ID=$(IBKR_CLIENT_ID) IBKRD_SOCKET=$(IBKRD_SOCKET) RUST_LOG=$(RUST_LOG) cargo run
-
-test: ## Run unit and IPC tests
-	cargo test
-
-lint: ## Check formatting and clippy lints
-	cargo fmt --check
-	cargo clippy --all-targets -- -D warnings
-
-fmt: ## Format Rust source files
-	cargo fmt
+run: ## Run the broker locally with an unpacked IBKR API SDK
+	cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTWSAPI_ROOT=$(TWS_API_ROOT)
+	cmake --build build --parallel
+	IBKR_ADDR=$(IBKR_ADDR) IBKR_CLIENT_ID=$(IBKR_CLIENT_ID) IBKRD_SOCKET=$(IBKRD_SOCKET) SPDLOG_LEVEL=$(SPDLOG_LEVEL) ./build/broker
 
 clean: ## Remove build artifacts and local socket
-	cargo clean
+	rm -rf build
 	rm -f $(IBKRD_SOCKET)
