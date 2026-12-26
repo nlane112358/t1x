@@ -29,16 +29,22 @@ RUN curl -fsSL \
 COPY CMakeLists.txt ./
 COPY include ./include
 COPY src ./src
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTWSAPI_ROOT=/opt/ibkr-api/IBJts \
-    && cmake --build build --parallel 2 \
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DTWSAPI_ROOT=/opt/ibkr-api/IBJts \
+    && cmake --build build --parallel 12 \
     && cmake --install build --prefix /install
 
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive \
     IBKR_ADDR=127.0.0.1:4002 \
     IBKR_CLIENT_ID=1 \
-    IBKRD_SOCKET=/tmp/ibkrd.sock \
-    SPDLOG_LEVEL=info
+    IBKRD_SOCKET=/run/ibkrd/ibkrd.sock \
+    SPDLOG_LEVEL=info \
+    ALLOW_TRADING=false \
+    READ_ONLY_API=yes \
+    RISK_MAX_ORDER_NOTIONAL=25000 \
+    RISK_MAX_POSITION_SIZE=1000 \
+    RISK_MAX_DAILY_DRAWDOWN=2000 \
+    RISK_MAX_DAILY_DRAWDOWN_PCT=0.05
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -47,12 +53,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libspdlog1.12 \
         socat \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin broker
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin broker \
+    && mkdir -p /run/ibkrd \
+    && chown broker:broker /run/ibkrd \
+    && chmod 0750 /run/ibkrd
 
 COPY --from=builder /install/bin/broker /usr/local/bin/broker
 USER broker
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD test -S "${IBKRD_SOCKET:-/tmp/ibkrd.sock}"
+    CMD printf '{"cmd":"health"}\n' | socat -t 3 -T 3 - "UNIX-CONNECT:${IBKRD_SOCKET:-/run/ibkrd/ibkrd.sock}" | grep -q '"ok":true'
 
 ENTRYPOINT ["/usr/local/bin/broker"]

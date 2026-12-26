@@ -1,12 +1,14 @@
 .DEFAULT_GOAL := help
 
-SERVICE         ?= broker
-IBKR_ADDR       ?= 127.0.0.1:4002
-IBKR_CLIENT_ID  ?= 1
-IBKRD_SOCKET    ?= /tmp/ibkrd.sock
-SPDLOG_LEVEL    ?= info
-TWS_API_VERSION ?= 1050.02
-TWS_API_ROOT    ?= $(HOME)/IBJts
+SERVICE          ?= broker
+IBKR_ADDR        ?= 127.0.0.1:4002
+IBKR_CLIENT_ID   ?= 1
+CONTAINER_SOCKET ?= /run/ibkrd/ibkrd.sock
+LOCAL_SOCKET     ?= /tmp/ibkrd.sock
+IBKRD_SOCKET     ?= $(if $(LOCAL),$(LOCAL_SOCKET),$(CONTAINER_SOCKET))
+SPDLOG_LEVEL     ?= info
+TWS_API_VERSION  ?= 1050.02
+TWS_API_ROOT     ?= $(HOME)/IBJts
 
 IBG_URL := https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/ibgateway-stable-standalone-linux-x64.sh
 SHA256  := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256)
@@ -21,7 +23,7 @@ define query
 	@printf '{"cmd":"%s"}\n' '$(1)' | $(IPC)
 endef
 
-.PHONY: help up down logs sha build health positions refresh time run clean
+.PHONY: help up down logs sha build health positions refresh time account pnl open_orders executions risk subscribe run test clean
 
 help:
 	@awk 'BEGIN {FS = ":.*## "} \
@@ -57,12 +59,35 @@ refresh: ## Force live position sync from IB Gateway
 time: ## IB Gateway server time
 	$(call query,server_time)
 
+account: ## Account summary (equity, margin, cash by currency)
+	$(call query,account)
+
+pnl: ## Account and per-position PnL
+	$(call query,pnl)
+
+open_orders: ## Active open orders
+	$(call query,open_orders)
+
+executions: ## Executions and commissions
+	$(call query,executions)
+
+risk: ## Risk limits, kill-switch, and pacing stats
+	$(call query,risk)
+
+subscribe: ## Stream push NDJSON events from the broker
+	@(printf '{"cmd":"subscribe"}\n'; cat) | $(IPC)
+
 ##@ Dev
 run: ## Run the broker locally with an unpacked IBKR API SDK
-	cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTWSAPI_ROOT=$(TWS_API_ROOT)
+	cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DTWSAPI_ROOT=$(TWS_API_ROOT)
 	cmake --build build --parallel
-	IBKR_ADDR=$(IBKR_ADDR) IBKR_CLIENT_ID=$(IBKR_CLIENT_ID) IBKRD_SOCKET=$(IBKRD_SOCKET) SPDLOG_LEVEL=$(SPDLOG_LEVEL) ./build/broker
+	IBKR_ADDR=$(IBKR_ADDR) IBKR_CLIENT_ID=$(IBKR_CLIENT_ID) IBKRD_SOCKET=$(if $(filter command line environment,$(origin IBKRD_SOCKET)),$(IBKRD_SOCKET),$(LOCAL_SOCKET)) SPDLOG_LEVEL=$(SPDLOG_LEVEL) ./build/broker
+
+test: ## Build and run C++ unit and integration tests
+	cmake -S . -B build-test -DCMAKE_BUILD_TYPE=Debug -DBROKER_BUILD_DAEMON=OFF -DBUILD_TESTING=ON
+	cmake --build build-test --parallel
+	ctest --test-dir build-test --output-on-failure
 
 clean: ## Remove build artifacts and local socket
-	rm -rf build
-	rm -f $(IBKRD_SOCKET)
+	rm -rf build build-test
+	rm -f $(LOCAL_SOCKET)

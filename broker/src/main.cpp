@@ -1,6 +1,9 @@
 #include "broker.hpp"
 #include "config.hpp"
+#include "events.hpp"
 #include "ipc.hpp"
+#include "pacing.hpp"
+#include "risk.hpp"
 #include "state.hpp"
 
 #include <boost/asio.hpp>
@@ -20,14 +23,18 @@ int main() {
         return 1;
     }
 
-    CommandQueue commands(64);
+    CommandQueue commands(128);
     WatchState state;
+    EventBus events(1024);
+    RiskEngine risk(*config);
+    PacingTracker pacing;
+
     std::jthread broker_thread([&](std::stop_token stop_token) {
-        run_broker(*config, commands, state, stop_token);
+        run_broker(*config, commands, state, events, risk, pacing, stop_token);
     });
 
     asio::io_context io;
-    IpcServer ipc(io, config->socket_path, commands, state);
+    IpcServer ipc(io, config->socket_path, commands, state, events);
     asio::signal_set signals(io, SIGINT, SIGTERM);
     signals.async_wait([&](const boost::system::error_code& error, int signal_number) {
         if (error) return;
@@ -46,13 +53,13 @@ int main() {
             commands.close();
             ipc.stop();
         }
-        boost::system::error_code ignored;
-        signals.cancel(ignored);
+        signals.cancel();
     }, asio::detached);
 
     io.run();
     broker_thread.request_stop();
     commands.close();
+    events.close_all();
     if (broker_thread.joinable()) broker_thread.join();
     return 0;
 }

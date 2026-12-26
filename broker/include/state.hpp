@@ -1,12 +1,16 @@
 #pragma once
 
+#include "types.hpp"
+
 #include <boost/asio.hpp>
 #include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <expected>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,22 +22,32 @@
 
 namespace asio = boost::asio;
 
-struct Position {
-    std::string account;
-    std::string symbol;
-    std::string sec_type;
-    std::string currency;
-    double position = 0.0;
-    double avg_cost = 0.0;
-};
-
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Position, account, symbol, sec_type, currency, position, avg_cost)
+using PositionKey = std::pair<std::string, std::int64_t>;
 
 struct DaemonSnapshot {
     bool connected = false;
     std::optional<int> server_version;
-    std::vector<Position> positions;
+    std::optional<long> next_order_id;
+    std::string default_account;
+    std::map<PositionKey, Position> positions;
+    std::map<std::string, AccountSummary> accounts;
+    std::map<std::string, AccountPnL> account_pnl;
+    std::map<std::int64_t, PositionPnL> position_pnl;
+    std::map<int, QuoteSnapshot> quotes;
+    std::map<long, OrderRecord> open_orders;
+    std::map<std::string, ExecutionRecord> executions;
+    RiskStatus risk;
+    PacingStats pacing;
     std::optional<std::string> last_error;
+
+    [[nodiscard]] std::vector<Position> position_list() const {
+        std::vector<Position> out;
+        out.reserve(positions.size());
+        for (const auto& [_, pos] : positions) {
+            out.push_back(pos);
+        }
+        return out;
+    }
 };
 
 class WatchState {
@@ -47,6 +61,25 @@ public:
     void modify(Fn&& fn) {
         std::unique_lock lock(mutex_);
         std::forward<Fn>(fn)(state_);
+    }
+
+    void upsert_position(Position pos) {
+        std::unique_lock lock(mutex_);
+        const PositionKey key{pos.account, pos.con_id};
+        if (pos.position == 0.0) {
+            state_.positions.erase(key);
+        } else {
+            state_.positions[key] = std::move(pos);
+        }
+    }
+
+    void replace_positions(const std::vector<Position>& positions) {
+        std::unique_lock lock(mutex_);
+        state_.positions.clear();
+        for (const auto& pos : positions) {
+            if (pos.position == 0.0) continue;
+            state_.positions[{pos.account, pos.con_id}] = pos;
+        }
     }
 
 private:
@@ -70,8 +103,7 @@ public:
         }
 
         asio::post(executor_, [self = this->shared_from_this()] {
-            boost::system::error_code ignored;
-            self->timer_.cancel(ignored);
+            self->timer_.cancel();
         });
     }
 
@@ -137,11 +169,73 @@ struct ServerTimeCmd {
     ReplySender<std::string> reply;
 };
 
-using Command = std::variant<RefreshPositionsCmd, ServerTimeCmd>;
+struct RefreshAccountCmd {
+    bool force_wait = false;
+    ReplySender<std::map<std::string, AccountSummary>> reply;
+};
+
+struct RefreshPnLCmd {
+    std::string account;
+    bool force_wait = false;
+    ReplySender<nlohmann::json> reply;
+};
+
+struct ContractDetailsCmd {
+    ContractSpec contract;
+    ReplySender<std::vector<ResolvedContract>> reply;
+};
+
+struct QuoteCmd {
+    QuoteRequest request;
+    ReplySender<nlohmann::json> reply;
+};
+
+struct BarsCmd {
+    BarsRequest request;
+    ReplySender<BarsResponse> reply;
+};
+
+struct PlaceOrderCmd {
+    OrderRequest request;
+    ReplySender<PlaceOrderResult> reply;
+};
+
+struct CancelOrderCmd {
+    long order_id = 0;
+    ReplySender<CancelOrderResult> reply;
+};
+
+struct GlobalCancelCmd {
+    ReplySender<nlohmann::json> reply;
+};
+
+struct OpenOrdersCmd {
+    bool all = false;
+    ReplySender<std::vector<OrderRecord>> reply;
+};
+
+struct ExecutionsCmd {
+    ExecutionsFilter filter;
+    ReplySender<std::vector<ExecutionRecord>> reply;
+};
+
+using Command = std::variant<
+    RefreshPositionsCmd,
+    ServerTimeCmd,
+    RefreshAccountCmd,
+    RefreshPnLCmd,
+    ContractDetailsCmd,
+    QuoteCmd,
+    BarsCmd,
+    PlaceOrderCmd,
+    CancelOrderCmd,
+    GlobalCancelCmd,
+    OpenOrdersCmd,
+    ExecutionsCmd>;
 
 class CommandQueue {
 public:
-    explicit CommandQueue(std::size_t capacity = 64) : capacity_(capacity) {}
+    explicit CommandQueue(std::size_t capacity = 128) : capacity_(capacity) {}
 
     bool try_push(Command command) {
         {

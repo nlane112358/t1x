@@ -30,21 +30,35 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     depends_on:
-      - ib-gateway
+      ib-gateway:
+        condition: service_healthy
     environment:
       IBKR_ADDR: "${IBKR_ADDR:-ib-gateway:4004}"
       IBKR_CLIENT_ID: "${IBKR_CLIENT_ID:-1}"
-      IBKRD_SOCKET: /tmp/ibkrd.sock
+      IBKR_ACCOUNT: "${IBKR_ACCOUNT:-}"
+      IBKRD_SOCKET: /run/ibkrd/ibkrd.sock
       SPDLOG_LEVEL: "${SPDLOG_LEVEL:-info}"
+      ALLOW_TRADING: "${ALLOW_TRADING:-false}"
+      READ_ONLY_API: "${READ_ONLY_API:-yes}"
+      RISK_MAX_ORDER_NOTIONAL: "${RISK_MAX_ORDER_NOTIONAL:-25000}"
+      RISK_MAX_POSITION_SIZE: "${RISK_MAX_POSITION_SIZE:-1000}"
+      RISK_SYMBOL_ALLOWLIST: "${RISK_SYMBOL_ALLOWLIST:-}"
+      RISK_MAX_DAILY_DRAWDOWN: "${RISK_MAX_DAILY_DRAWDOWN:-2000}"
+      RISK_MAX_DAILY_DRAWDOWN_PCT: "${RISK_MAX_DAILY_DRAWDOWN_PCT:-0.05}"
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      - ibkrd-run:/run/ibkrd
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     networks:
       - ibkr
+
+volumes:
+  ibkrd-run:
 
 networks:
   ibkr:
