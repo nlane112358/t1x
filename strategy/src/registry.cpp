@@ -1,4 +1,5 @@
 #include "strategy/registry.hpp"
+#include "strategy/strategies/kalman_indicator.hpp"
 #include "strategy/strategies/sma_crossover.hpp"
 
 #include <spdlog/spdlog.h>
@@ -166,6 +167,8 @@ Result<std::unique_ptr<Strategy>> StrategyRegistry::create(
 
 void register_builtin_strategies(StrategyRegistry& registry) {
     (void)registry.register_type<SmaCrossoverStrategy>("sma_crossover");
+    (void)registry.register_type<KalmanIndicatorStrategy>("kalman_indicator");
+    (void)registry.register_type<KalmanIndicatorStrategy>("kalman");
     (void)registry.register_type<MonitorStrategy>("monitor");
 }
 

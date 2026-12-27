@@ -1,0 +1,10 @@
+.venv/
+build/
+build-*/
+data/
+__pycache__/
+*.pyc
+*.so
+*.dylib
+*.egg-info/
+.ipynb_checkpoints/

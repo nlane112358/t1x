@@ -770,6 +770,7 @@ struct StrategyEngine::Impl {
 
         const std::size_t max_hist = std::max<std::size_t>(1, sub.max_history);
         const bool hold_last_as_forming =
+            !config_.stream_bars_are_final &&
             sub.keep_up_to_date && sub.emit_on_bar_close && !resp->bars.empty();
         const std::size_t completed_end =
             hold_last_as_forming ? (resp->bars.size() - 1) : resp->bars.size();
@@ -936,7 +937,7 @@ struct StrategyEngine::Impl {
             base.symbol = stream.resolved_contract.normalized_symbol();
         }
 
-        if (!stream.spec.emit_on_bar_close) {
+        if (config_.stream_bars_are_final || !stream.spec.emit_on_bar_close) {
             append_closed_bar(stream, raw_event.bar);
             base.closed = true;
             invoke_callback(idx, "on_bar", [&](Strategy& s, StrategyContext& ctx) {

@@ -36,6 +36,7 @@ struct EngineConfig {
     bool cancel_orders_on_shutdown = false;
     bool cancel_orders_on_strategy_fault = true;
     bool stop_strategies_on_kill_switch = false;
+    bool stream_bars_are_final = false; // True in historical backtests where each BarEvent is already closed
     StrategyErrorPolicy error_policy = StrategyErrorPolicy::FaultStrategy;
     std::function<std::int64_t()> clock = now_epoch_ms;
 };

@@ -4,6 +4,7 @@ project(ibkr_strategy LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(CTest)
 option(STRATEGY_BUILD_RUNNER "Build the strategy_runner daemon executable" ON)
@@ -16,9 +17,13 @@ find_package(Threads REQUIRED)
 add_library(strategy_core STATIC
     src/types.cpp
     src/ipc_client.cpp
+    src/indicator.cpp
+    src/kalman.cpp
+    src/backtest.cpp
     src/registry.cpp
     src/engine.cpp
-    src/strategies/sma_crossover.cpp)
+    src/strategies/sma_crossover.cpp
+    src/strategies/kalman_indicator.cpp)
 target_include_directories(strategy_core PUBLIC include)
 target_link_libraries(strategy_core PUBLIC
     Boost::system
@@ -46,6 +51,7 @@ if(BUILD_TESTING)
         tests/test_registry.cpp
         tests/test_engine.cpp
         tests/test_sma_strategy.cpp
+        tests/test_kalman_and_backtest.cpp
         tests/test_ipc_client.cpp)
     target_include_directories(strategy_tests PRIVATE tests)
     target_link_libraries(strategy_tests PRIVATE
