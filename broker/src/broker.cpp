@@ -324,6 +324,7 @@ public:
     [[nodiscard]] bool is_connected() const { return connected_.load(); }
     [[nodiscard]] int server_version() { return client_.EClient::serverVersion(); }
     [[nodiscard]] long next_order_id() const { return next_order_id_.load(); }
+    [[nodiscard]] bool has_pending_kill_switch_cancel() const { return kill_switch_cancel_pending_.load(); }
 
     void sync_pacing_snapshot() {
         const auto pstats = pacing_.stats();
@@ -1549,6 +1550,9 @@ public:
             }
         }
         if (is_stream) {
+            if (tick_type == 45 || tick_type == 88) {
+                state_.modify([&](DaemonSnapshot& s) { s.quotes[updated.req_id] = updated; });
+            }
             events_.publish("tick", nlohmann::json{
                 {"source", "mkt_data"},
                 {"req_id", updated.req_id},
@@ -2141,7 +2145,8 @@ std::expected<void, std::string> session_loop(
         session.handle_pending_kill_switch_cancel();
 
         auto command = commands.pop_wait_until(next_heartbeat, [&] {
-            return stop_token.stop_requested() || !session.is_connected();
+            return stop_token.stop_requested() || !session.is_connected() ||
+                   session.has_pending_kill_switch_cancel();
         });
 
         session.handle_pending_kill_switch_cancel();

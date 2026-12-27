@@ -42,7 +42,7 @@ if(BROKER_BUILD_DAEMON)
     endif()
 
     find_package(Protobuf REQUIRED)
-    find_library(BID_LIBRARY NAMES bidgcc000 bid REQUIRED)
+    find_library(BID_LIBRARY NAMES bidgcc000 bid PATHS "${TWS_CLIENT_DIR}/lib" REQUIRED)
 
     if(NOT IS_DIRECTORY "${TWS_SCHEMA_DIR}")
         message(FATAL_ERROR "Could not find IBKR protobuf schemas under ${TWS_SCHEMA_DIR}")
@@ -105,4 +105,15 @@ if(BUILD_TESTING)
         GTest::gtest_main)
     target_compile_options(broker_tests PRIVATE -Wall -Wextra -Wpedantic)
     gtest_discover_tests(broker_tests)
+
+    add_executable(broker_tws_tests
+        src/broker.cpp
+        tests/fake_tws/fake_gateway.cpp
+        tests/test_broker.cpp)
+    target_include_directories(broker_tws_tests PRIVATE tests/fake_tws)
+    target_link_libraries(broker_tws_tests PRIVATE
+        broker_ipc
+        GTest::gtest_main)
+    target_compile_options(broker_tws_tests PRIVATE -Wall -Wextra -Wpedantic)
+    gtest_discover_tests(broker_tws_tests)
 endif()

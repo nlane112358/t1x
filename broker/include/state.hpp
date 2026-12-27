@@ -108,6 +108,10 @@ public:
     }
 
     asio::awaitable<Result> wait() {
+        {
+            std::lock_guard lock(mutex_);
+            if (result_) co_return std::move(*result_);
+        }
         boost::system::error_code ec;
         co_await timer_.async_wait(asio::redirect_error(asio::use_awaitable, ec));
 
