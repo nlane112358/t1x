@@ -8,7 +8,13 @@ from typing import Sequence
 
 import pandas as pd
 
-from ._core import BacktestMetrics, BacktestResult, BarData, KalmanIndicatorStrategy
+from ._core import (
+    AdaptiveTrendStrategy,
+    BacktestMetrics,
+    BacktestResult,
+    BarData,
+    KalmanIndicatorStrategy,
+)
 
 
 def bars_per_year_for_interval(interval: str) -> float:
@@ -214,6 +220,63 @@ def kalman_history_to_dataframe(
             row[f"w_{name}"] = w
             row[f"w_std_{name}"] = w_std
         rows.append(row)
+
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df["time"] = pd.to_datetime(df["time"], utc=True, format="mixed").dt.tz_localize(None)
+        df = df.set_index("time")
+    return df
+
+
+def adaptive_history_to_dataframe(
+    strategy: AdaptiveTrendStrategy,
+    include_warmup: bool = False,
+) -> pd.DataFrame:
+    """Convert AdaptiveTrendStrategy diagnostic snapshots to a time-indexed DataFrame."""
+    rows = []
+    for snap in strategy.history():
+        if not include_warmup and snap.is_warmup:
+            continue
+        rows.append(
+            {
+                "time": snap.time,
+                "close": snap.close,
+                "filtered_price": snap.filtered_price,
+                "velocity": snap.velocity,
+                "velocity_std": snap.velocity_std,
+                "trend_score": snap.trend_score,
+                "signal": snap.signal,
+                "innovation": snap.innovation,
+                "innovation_variance": snap.innovation_variance,
+                "normalized_innovation": snap.normalized_innovation,
+                "norm_innovation_ewma": snap.norm_innovation_ewma,
+                "nis_ewma": snap.nis_ewma,
+                "process_noise_level": snap.process_noise_level,
+                "process_noise_velocity": snap.process_noise_velocity,
+                "measurement_noise": snap.measurement_noise,
+                "bar_volatility": snap.bar_volatility,
+                "annual_volatility": snap.annual_volatility,
+                "equity": snap.equity,
+                "drawdown": snap.drawdown,
+                "effective_drawdown": snap.effective_drawdown,
+                "drawdown_multiplier": snap.drawdown_multiplier,
+                "vol_scale": snap.vol_scale,
+                "target_weight": snap.target_weight,
+                "current_weight": snap.current_weight,
+                "desired_weight": snap.desired_weight,
+                "current_shares": snap.current_shares,
+                "target_shares": snap.target_shares,
+                "delta_shares": snap.delta_shares,
+                "shock_detected": snap.shock_detected,
+                "halted": snap.halted,
+                "blocked_by_shock": snap.blocked_by_shock,
+                "blocked_by_band": snap.blocked_by_band,
+                "blocked_by_schedule": snap.blocked_by_schedule,
+                "is_emergency_reduction": snap.is_emergency_reduction,
+                "traded": snap.traded,
+                "is_warmup": snap.is_warmup,
+            }
+        )
 
     df = pd.DataFrame(rows)
     if not df.empty:

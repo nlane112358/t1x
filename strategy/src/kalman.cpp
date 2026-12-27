@@ -18,11 +18,30 @@ KalmanRegressor::KalmanRegressor(
 void KalmanRegressor::reset() {
     weights_.assign(dim_, 0.0);
     cov_.assign(dim_ * dim_, 0.0);
-    const double p0 = std::max(config_.initial_variance, 1e-12);
+    w_pred_.assign(dim_, 0.0);
+    p_pred_.assign(dim_ * dim_, 0.0);
+    px_.assign(dim_, 0.0);
+    k_.assign(dim_, 0.0);
+    a_.assign(dim_ * dim_, 0.0);
+    ap_.assign(dim_ * dim_, 0.0);
+    p_post_.assign(dim_ * dim_, 0.0);
+
+    const double p0 = std::isfinite(config_.initial_variance)
+        ? std::max(config_.initial_variance, 1e-12)
+        : 1e-4;
     for (std::size_t i = 0; i < dim_; ++i) {
         cov_[i * dim_ + i] = p0;
     }
-    r_ = std::max(config_.measurement_noise, config_.min_measurement_noise);
+    const double min_r = std::isfinite(config_.min_measurement_noise)
+        ? std::max(config_.min_measurement_noise, 1e-16)
+        : 1e-10;
+    const double max_r = std::isfinite(config_.max_measurement_noise)
+        ? std::max(config_.max_measurement_noise, min_r)
+        : std::max(1.0, min_r);
+    const double init_r = std::isfinite(config_.measurement_noise)
+        ? config_.measurement_noise
+        : 1e-4;
+    r_ = std::clamp(init_r, min_r, max_r);
     updates_ = 0;
 }
 
@@ -40,10 +59,22 @@ Result<KalmanPrediction> KalmanRegressor::predict(std::span<const double> featur
             "feature dimension mismatch: expected " + std::to_string(dim_) +
             ", got " + std::to_string(features.size()));
     }
+    for (const double f : features) {
+        if (!std::isfinite(f)) {
+            return std::unexpected("KalmanRegressor features must be finite");
+        }
+    }
 
-    const double lambda = std::clamp(config_.weight_decay, 1e-6, 1.0);
+    const double lambda = std::isfinite(config_.weight_decay)
+        ? std::clamp(config_.weight_decay, 1e-6, 1.0)
+        : 1.0;
     const double lambda_sq = lambda * lambda;
-    const double q = std::max(config_.process_noise, 0.0);
+    const double q = std::isfinite(config_.process_noise)
+        ? std::max(config_.process_noise, 0.0)
+        : 0.0;
+    const double min_r = std::isfinite(config_.min_measurement_noise)
+        ? std::max(config_.min_measurement_noise, 1e-16)
+        : 1e-10;
 
     double mean = 0.0;
     for (std::size_t i = 0; i < dim_; ++i) {
@@ -60,7 +91,7 @@ Result<KalmanPrediction> KalmanRegressor::predict(std::span<const double> featur
         quad += features[i] * p_pred_x_i;
     }
 
-    const double variance = std::max(quad + r_, std::max(config_.min_measurement_noise, 1e-14));
+    const double variance = std::max(quad + r_, std::max(min_r, 1e-14));
     const double std_dev = std::sqrt(variance);
     const double z_score = std_dev > 0.0 ? (mean / std_dev) : 0.0;
 
@@ -88,51 +119,52 @@ Result<double> KalmanRegressor::update(std::span<const double> features, double 
     }
 
     // 1. State time-update: w_{t|t-1} = lambda * w_{t-1|t-1}, P_{t|t-1} = lambda^2 P + Q
-    const double lambda = std::clamp(config_.weight_decay, 1e-6, 1.0);
+    const double lambda = std::isfinite(config_.weight_decay)
+        ? std::clamp(config_.weight_decay, 1e-6, 1.0)
+        : 1.0;
     const double lambda_sq = lambda * lambda;
-    const double q = std::max(config_.process_noise, 0.0);
+    const double q = std::isfinite(config_.process_noise)
+        ? std::max(config_.process_noise, 0.0)
+        : 0.0;
+    const double min_r = std::isfinite(config_.min_measurement_noise)
+        ? std::max(config_.min_measurement_noise, 1e-16)
+        : 1e-10;
+    const double max_r = std::isfinite(config_.max_measurement_noise)
+        ? std::max(config_.max_measurement_noise, min_r)
+        : std::max(1.0, min_r);
 
-    std::vector<double> w_pred(dim_, 0.0);
-    std::vector<double> p_pred(dim_ * dim_, 0.0);
     for (std::size_t i = 0; i < dim_; ++i) {
-        w_pred[i] = lambda * weights_[i];
+        w_pred_[i] = lambda * weights_[i];
         for (std::size_t j = 0; j < dim_; ++j) {
-            p_pred[i * dim_ + j] = lambda_sq * cov_[i * dim_ + j];
+            p_pred_[i * dim_ + j] = lambda_sq * cov_[i * dim_ + j];
         }
-        p_pred[i * dim_ + i] += q;
+        p_pred_[i * dim_ + i] += q;
     }
 
     // 2. Innovation: e = y - x^T w_{t|t-1}
     double y_hat = 0.0;
     for (std::size_t i = 0; i < dim_; ++i) {
-        y_hat += features[i] * w_pred[i];
+        y_hat += features[i] * w_pred_[i];
     }
     const double innovation = target - y_hat;
 
-    // Adapt R_t before gain computation on the very first few samples if R_0 is wildly off-scale,
-    // then update smoothly via outlier-clipped EWMA after each innovation.
-    if (config_.adaptive_measurement_noise && updates_ == 0 && innovation * innovation > 0.0) {
-        r_ = std::max(0.5 * r_ + 0.5 * (innovation * innovation), config_.min_measurement_noise);
-    }
-
     // 3. P_{t|t-1} * x and innovation variance S = x^T P_{t|t-1} x + R_t
-    std::vector<double> px(dim_, 0.0);
+    //    (strictly using pre-update R_t so innovation stays causal).
     double x_px = 0.0;
     for (std::size_t i = 0; i < dim_; ++i) {
         double sum = 0.0;
         for (std::size_t j = 0; j < dim_; ++j) {
-            sum += p_pred[i * dim_ + j] * features[j];
+            sum += p_pred_[i * dim_ + j] * features[j];
         }
-        px[i] = sum;
+        px_[i] = sum;
         x_px += features[i] * sum;
     }
-    const double s = std::max(x_px + r_, std::max(config_.min_measurement_noise, 1e-14));
+    const double s = std::max(x_px + r_, std::max(min_r, 1e-14));
 
     // 4. Kalman gain K = (P_{t|t-1} x) / S and posterior state w_{t|t}
-    std::vector<double> k(dim_, 0.0);
     for (std::size_t i = 0; i < dim_; ++i) {
-        k[i] = px[i] / s;
-        double updated_w = w_pred[i] + k[i] * innovation;
+        k_[i] = px_[i] / s;
+        double updated_w = w_pred_[i] + k_[i] * innovation;
         const bool is_intercept_slot = has_intercept_ && (i == 0);
         if (config_.non_negative_weights && !is_intercept_slot && updated_w < 0.0) {
             updated_w = 0.0;
@@ -147,54 +179,57 @@ Result<double> KalmanRegressor::update(std::span<const double> features, double 
     // 5. Joseph-form posterior covariance update:
     //    A = I - K x^T
     //    P_{t|t} = A * P_{t|t-1} * A^T + R_t * K * K^T
-    std::vector<double> a(dim_ * dim_, 0.0);
     for (std::size_t i = 0; i < dim_; ++i) {
         for (std::size_t j = 0; j < dim_; ++j) {
-            a[i * dim_ + j] = (i == j ? 1.0 : 0.0) - k[i] * features[j];
+            a_[i * dim_ + j] = (i == j ? 1.0 : 0.0) - k_[i] * features[j];
         }
     }
 
-    std::vector<double> ap(dim_ * dim_, 0.0);
     for (std::size_t i = 0; i < dim_; ++i) {
         for (std::size_t j = 0; j < dim_; ++j) {
             double sum = 0.0;
             for (std::size_t m = 0; m < dim_; ++m) {
-                sum += a[i * dim_ + m] * p_pred[m * dim_ + j];
+                sum += a_[i * dim_ + m] * p_pred_[m * dim_ + j];
             }
-            ap[i * dim_ + j] = sum;
+            ap_[i * dim_ + j] = sum;
         }
     }
 
-    std::vector<double> p_post(dim_ * dim_, 0.0);
     for (std::size_t i = 0; i < dim_; ++i) {
         for (std::size_t j = 0; j < dim_; ++j) {
             double sum = 0.0;
             for (std::size_t m = 0; m < dim_; ++m) {
-                sum += ap[i * dim_ + m] * a[j * dim_ + m]; // A^T(m, j) == A(j, m)
+                sum += ap_[i * dim_ + m] * a_[j * dim_ + m]; // A^T(m, j) == A(j, m)
             }
-            p_post[i * dim_ + j] = sum + r_ * k[i] * k[j];
+            p_post_[i * dim_ + j] = sum + r_ * k_[i] * k_[j];
         }
     }
 
-    // Enforce exact symmetry and positive diagonal floor.
+    // Enforce exact symmetry, positive diagonal floor, and Cauchy-Schwarz off-diagonal bounds.
     for (std::size_t i = 0; i < dim_; ++i) {
-        p_post[i * dim_ + i] = std::max(p_post[i * dim_ + i], 1e-14);
+        p_post_[i * dim_ + i] = std::max(p_post_[i * dim_ + i], 1e-14);
+    }
+    for (std::size_t i = 0; i < dim_; ++i) {
         for (std::size_t j = i + 1; j < dim_; ++j) {
-            const double sym = 0.5 * (p_post[i * dim_ + j] + p_post[j * dim_ + i]);
-            p_post[i * dim_ + j] = sym;
-            p_post[j * dim_ + i] = sym;
+            const double limit = std::sqrt(p_post_[i * dim_ + i] * p_post_[j * dim_ + j]);
+            const double sym = std::clamp(0.5 * (p_post_[i * dim_ + j] + p_post_[j * dim_ + i]), -limit, limit);
+            p_post_[i * dim_ + j] = sym;
+            p_post_[j * dim_ + i] = sym;
         }
     }
-    cov_ = std::move(p_post);
+    cov_.swap(p_post_);
 
-    // 6. EWMA measurement variance update (clipped at 25x R_t to resist single-bar flash outliers)
+    // 6. Causal EWMA measurement variance update (clipped at 25x R_t and [min_r, max_r]).
     if (config_.adaptive_measurement_noise) {
-        const double alpha = std::clamp(config_.measurement_ewma_alpha, 0.001, 0.5);
+        const double alpha = std::isfinite(config_.measurement_ewma_alpha)
+            ? std::clamp(config_.measurement_ewma_alpha, 0.001, 0.5)
+            : 0.05;
         const double fast_alpha = (updates_ < 10) ? std::max(alpha, 0.2) : alpha;
         const double clipped_sq_err = std::min(innovation * innovation, 25.0 * r_);
-        r_ = std::max(
+        r_ = std::clamp(
             (1.0 - fast_alpha) * r_ + fast_alpha * clipped_sq_err,
-            config_.min_measurement_noise);
+            min_r,
+            max_r);
     }
 
     ++updates_;

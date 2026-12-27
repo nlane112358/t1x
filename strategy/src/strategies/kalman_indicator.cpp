@@ -63,6 +63,7 @@ Result<KalmanStrategyConfig> KalmanIndicatorStrategy::parse_config(const nlohman
     cfg.kalman.process_noise = j.value("process_noise", cfg.kalman.process_noise);
     cfg.kalman.measurement_noise = j.value("measurement_noise", cfg.kalman.measurement_noise);
     cfg.kalman.min_measurement_noise = j.value("min_measurement_noise", cfg.kalman.min_measurement_noise);
+    cfg.kalman.max_measurement_noise = j.value("max_measurement_noise", cfg.kalman.max_measurement_noise);
     cfg.kalman.adaptive_measurement_noise =
         j.value("adaptive_measurement_noise", cfg.kalman.adaptive_measurement_noise);
     cfg.kalman.measurement_ewma_alpha =
@@ -94,9 +95,13 @@ Result<KalmanStrategyConfig> KalmanIndicatorStrategy::parse_config(const nlohman
         cfg.order_type = *parsed_ot;
     }
 
-    if (cfg.kalman.initial_variance <= 0.0 || cfg.kalman.process_noise < 0.0 ||
-        cfg.kalman.measurement_noise <= 0.0) {
-        return std::unexpected("Kalman variances must be positive (process_noise >= 0)");
+    if (!std::isfinite(cfg.kalman.initial_variance) || cfg.kalman.initial_variance <= 0.0 ||
+        !std::isfinite(cfg.kalman.process_noise) || cfg.kalman.process_noise < 0.0 ||
+        !std::isfinite(cfg.kalman.measurement_noise) || cfg.kalman.measurement_noise <= 0.0 ||
+        !std::isfinite(cfg.kalman.min_measurement_noise) || cfg.kalman.min_measurement_noise <= 0.0 ||
+        !std::isfinite(cfg.kalman.max_measurement_noise) ||
+        cfg.kalman.max_measurement_noise < cfg.kalman.min_measurement_noise) {
+        return std::unexpected("Kalman variances must be finite and positive (process_noise >= 0, min <= max)");
     }
     if (cfg.kalman.weight_decay <= 0.0 || cfg.kalman.weight_decay > 1.0) {
         return std::unexpected("weight_decay must be in (0, 1]");

@@ -1,7 +1,13 @@
 #include "strategy/backtest.hpp"
+#include "strategy/execution/rebalancer.hpp"
 #include "strategy/indicator.hpp"
 #include "strategy/kalman.hpp"
+#include "strategy/models/kalman.hpp"
+#include "strategy/models/volatility.hpp"
+#include "strategy/portfolio/allocator.hpp"
+#include "strategy/portfolio/drawdown.hpp"
 #include "strategy/registry.hpp"
+#include "strategy/strategies/adaptive_trend.hpp"
 #include "strategy/strategies/kalman_indicator.hpp"
 #include "strategy/strategies/sma_crossover.hpp"
 #include "strategy/strategy.hpp"
@@ -557,6 +563,7 @@ PYBIND11_MODULE(_core, m) {
         .def_readwrite("process_noise", &KalmanConfig::process_noise)
         .def_readwrite("measurement_noise", &KalmanConfig::measurement_noise)
         .def_readwrite("min_measurement_noise", &KalmanConfig::min_measurement_noise)
+        .def_readwrite("max_measurement_noise", &KalmanConfig::max_measurement_noise)
         .def_readwrite("adaptive_measurement_noise", &KalmanConfig::adaptive_measurement_noise)
         .def_readwrite("measurement_ewma_alpha", &KalmanConfig::measurement_ewma_alpha)
         .def_readwrite("weight_decay", &KalmanConfig::weight_decay)
@@ -588,6 +595,188 @@ PYBIND11_MODULE(_core, m) {
         .def("update", [](KalmanRegressor& kf, const std::vector<double>& features, double target) {
             return unwrap_or_throw(kf.update(features, target));
         });
+
+    // --- Adaptive 2-State Kalman, Volatility, Drawdown, Allocator, Rebalancer ---
+    py::class_<models::AdaptiveKalmanConfig>(m, "AdaptiveKalmanConfig")
+        .def(py::init<>())
+        .def_readwrite("trend_decay", &models::AdaptiveKalmanConfig::trend_decay)
+        .def_readwrite("adaptive_noise", &models::AdaptiveKalmanConfig::adaptive_noise)
+        .def_readwrite("level_process_noise", &models::AdaptiveKalmanConfig::level_process_noise)
+        .def_readwrite("velocity_process_noise", &models::AdaptiveKalmanConfig::velocity_process_noise)
+        .def_readwrite("measurement_noise_scale", &models::AdaptiveKalmanConfig::measurement_noise_scale)
+        .def_readwrite("measurement_noise", &models::AdaptiveKalmanConfig::measurement_noise)
+        .def_readwrite("min_measurement_noise", &models::AdaptiveKalmanConfig::min_measurement_noise)
+        .def_readwrite("max_measurement_noise", &models::AdaptiveKalmanConfig::max_measurement_noise)
+        .def_readwrite("min_return_variance", &models::AdaptiveKalmanConfig::min_return_variance)
+        .def_readwrite("max_return_variance", &models::AdaptiveKalmanConfig::max_return_variance)
+        .def_readwrite("initial_level_variance", &models::AdaptiveKalmanConfig::initial_level_variance)
+        .def_readwrite("initial_velocity_variance", &models::AdaptiveKalmanConfig::initial_velocity_variance)
+        .def_readwrite("shock_z_threshold", &models::AdaptiveKalmanConfig::shock_z_threshold)
+        .def_readwrite("calibration_ewma_alpha", &models::AdaptiveKalmanConfig::calibration_ewma_alpha)
+        .def_readwrite("min_updates", &models::AdaptiveKalmanConfig::min_updates)
+        .def("validate", [](const models::AdaptiveKalmanConfig& c) { unwrap_void_or_throw(c.validate()); });
+
+    py::class_<models::KalmanEstimate>(m, "KalmanEstimate")
+        .def_readonly("filtered_log_price", &models::KalmanEstimate::filtered_log_price)
+        .def_readonly("filtered_price", &models::KalmanEstimate::filtered_price)
+        .def_readonly("velocity", &models::KalmanEstimate::velocity)
+        .def_readonly("level_variance", &models::KalmanEstimate::level_variance)
+        .def_readonly("level_velocity_covariance", &models::KalmanEstimate::level_velocity_covariance)
+        .def_readonly("velocity_variance", &models::KalmanEstimate::velocity_variance)
+        .def_readonly("velocity_std", &models::KalmanEstimate::velocity_std)
+        .def_readonly("trend_score", &models::KalmanEstimate::trend_score)
+        .def_readonly("innovation", &models::KalmanEstimate::innovation)
+        .def_readonly("innovation_variance", &models::KalmanEstimate::innovation_variance)
+        .def_readonly("normalized_innovation", &models::KalmanEstimate::normalized_innovation)
+        .def_readonly("process_noise_level", &models::KalmanEstimate::process_noise_level)
+        .def_readonly("process_noise_velocity", &models::KalmanEstimate::process_noise_velocity)
+        .def_readonly("measurement_noise", &models::KalmanEstimate::measurement_noise)
+        .def_readonly("norm_innovation_ewma", &models::KalmanEstimate::norm_innovation_ewma)
+        .def_readonly("nis_ewma", &models::KalmanEstimate::nis_ewma)
+        .def_readonly("shock_detected", &models::KalmanEstimate::shock_detected)
+        .def_readonly("ready", &models::KalmanEstimate::ready);
+
+    py::class_<models::AdaptiveKalmanFilter>(m, "AdaptiveKalmanFilter")
+        .def(py::init<models::AdaptiveKalmanConfig>(), py::arg("config") = models::AdaptiveKalmanConfig{})
+        .def("reset", &models::AdaptiveKalmanFilter::reset)
+        .def("initialized", &models::AdaptiveKalmanFilter::initialized)
+        .def("ready", &models::AdaptiveKalmanFilter::ready)
+        .def("update_count", &models::AdaptiveKalmanFilter::update_count)
+        .def("last_estimate", &models::AdaptiveKalmanFilter::last_estimate)
+        .def(
+            "update",
+            [](models::AdaptiveKalmanFilter& kf,
+               double log_price,
+               std::optional<double> prior_return_variance,
+               std::optional<double> bid_ask_spread_rel) {
+                return unwrap_or_throw(kf.update(log_price, prior_return_variance, bid_ask_spread_rel));
+            },
+            py::arg("log_price"),
+            py::arg("prior_return_variance") = std::nullopt,
+            py::arg("bid_ask_spread_rel") = std::nullopt);
+
+    py::class_<models::VolatilityConfig>(m, "VolatilityConfig")
+        .def(py::init<>())
+        .def_readwrite("decay", &models::VolatilityConfig::decay)
+        .def_readwrite("bars_per_year", &models::VolatilityConfig::bars_per_year)
+        .def_readwrite("min_samples", &models::VolatilityConfig::min_samples)
+        .def_readwrite("min_variance", &models::VolatilityConfig::min_variance)
+        .def_readwrite("max_variance", &models::VolatilityConfig::max_variance);
+
+    py::class_<models::EwmaVolatility>(m, "EwmaVolatility")
+        .def(py::init<models::VolatilityConfig>(), py::arg("config") = models::VolatilityConfig{})
+        .def("reset", &models::EwmaVolatility::reset)
+        .def("has_variance", &models::EwmaVolatility::has_variance)
+        .def("ready", &models::EwmaVolatility::ready)
+        .def("return_count", &models::EwmaVolatility::return_count)
+        .def("bar_variance", &models::EwmaVolatility::bar_variance)
+        .def("bar_volatility", &models::EwmaVolatility::bar_volatility)
+        .def("annualized", &models::EwmaVolatility::annualized)
+        .def("update", [](models::EwmaVolatility& v, double price) {
+            return unwrap_or_throw(v.update(price));
+        });
+
+    py::class_<portfolio::DrawdownConfig>(m, "DrawdownConfig")
+        .def(py::init<>())
+        .def_readwrite("enabled", &portfolio::DrawdownConfig::enabled)
+        .def_readwrite("max_drawdown", &portfolio::DrawdownConfig::max_drawdown)
+        .def_readwrite("halt_at_max_drawdown", &portfolio::DrawdownConfig::halt_at_max_drawdown)
+        .def_readwrite("cooldown_bars", &portfolio::DrawdownConfig::cooldown_bars)
+        .def_readwrite("recovery_risk_scale", &portfolio::DrawdownConfig::recovery_risk_scale)
+        .def_readwrite("recovery_ramp_bars", &portfolio::DrawdownConfig::recovery_ramp_bars);
+
+    py::class_<portfolio::DrawdownState>(m, "DrawdownState")
+        .def_readonly("equity", &portfolio::DrawdownState::equity)
+        .def_readonly("all_time_peak", &portfolio::DrawdownState::all_time_peak)
+        .def_readonly("risk_peak", &portfolio::DrawdownState::risk_peak)
+        .def_readonly("drawdown", &portfolio::DrawdownState::drawdown)
+        .def_readonly("effective_drawdown", &portfolio::DrawdownState::effective_drawdown)
+        .def_readonly("risk_multiplier", &portfolio::DrawdownState::risk_multiplier)
+        .def_readonly("halted", &portfolio::DrawdownState::halted)
+        .def_readonly("halted_bars", &portfolio::DrawdownState::halted_bars);
+
+    py::class_<portfolio::DrawdownTracker>(m, "DrawdownTracker")
+        .def(py::init<portfolio::DrawdownConfig>(), py::arg("config") = portfolio::DrawdownConfig{})
+        .def("reset", &portfolio::DrawdownTracker::reset)
+        .def("adjust_for_cashflow", &portfolio::DrawdownTracker::adjust_for_cashflow)
+        .def("reset_halt", &portfolio::DrawdownTracker::reset_halt)
+        .def("is_halted", &portfolio::DrawdownTracker::is_halted)
+        .def("state", &portfolio::DrawdownTracker::state)
+        .def("update", [](portfolio::DrawdownTracker& d, double equity) {
+            return unwrap_or_throw(d.update(equity));
+        });
+
+    py::class_<portfolio::AllocationConfig>(m, "AllocationConfig")
+        .def(py::init<>())
+        .def_readwrite("target_volatility", &portfolio::AllocationConfig::target_volatility)
+        .def_readwrite("volatility_floor", &portfolio::AllocationConfig::volatility_floor)
+        .def_readwrite("max_weight", &portfolio::AllocationConfig::max_weight)
+        .def_readwrite("max_drawdown", &portfolio::AllocationConfig::max_drawdown)
+        .def_readwrite("signal_scale", &portfolio::AllocationConfig::signal_scale)
+        .def_readwrite("allow_short", &portfolio::AllocationConfig::allow_short)
+        .def_readwrite("use_volatility_targeting", &portfolio::AllocationConfig::use_volatility_targeting)
+        .def_readwrite("use_drawdown_scaling", &portfolio::AllocationConfig::use_drawdown_scaling);
+
+    py::class_<portfolio::MarketState>(m, "MarketState")
+        .def(py::init<>())
+        .def_readwrite("velocity", &portfolio::MarketState::velocity)
+        .def_readwrite("velocity_variance", &portfolio::MarketState::velocity_variance)
+        .def_readwrite("annual_volatility", &portfolio::MarketState::annual_volatility)
+        .def_readwrite("drawdown", &portfolio::MarketState::drawdown)
+        .def_readwrite("drawdown_multiplier_override", &portfolio::MarketState::drawdown_multiplier_override);
+
+    py::class_<portfolio::AllocationDecision>(m, "AllocationDecision")
+        .def_readonly("trend_score", &portfolio::AllocationDecision::trend_score)
+        .def_readonly("signal", &portfolio::AllocationDecision::signal)
+        .def_readonly("vol_scale", &portfolio::AllocationDecision::vol_scale)
+        .def_readonly("drawdown_multiplier", &portfolio::AllocationDecision::drawdown_multiplier)
+        .def_readonly("target_weight", &portfolio::AllocationDecision::target_weight);
+
+    py::class_<portfolio::Allocator>(m, "Allocator")
+        .def(py::init<portfolio::AllocationConfig>(), py::arg("config") = portfolio::AllocationConfig{})
+        .def("evaluate", &portfolio::Allocator::evaluate)
+        .def(
+            "evaluate_signal",
+            &portfolio::Allocator::evaluate_signal,
+            py::arg("signal"),
+            py::arg("annual_volatility"),
+            py::arg("drawdown"),
+            py::arg("drawdown_multiplier_override") = -1.0)
+        .def("target_weight", &portfolio::Allocator::target_weight);
+
+    py::class_<execution::RebalanceConfig>(m, "RebalanceConfig")
+        .def(py::init<>())
+        .def_readwrite("rebalance_band", &execution::RebalanceConfig::rebalance_band)
+        .def_readwrite("adjustment_rate", &execution::RebalanceConfig::adjustment_rate)
+        .def_readwrite("min_trade_shares", &execution::RebalanceConfig::min_trade_shares)
+        .def_readwrite("emergency_reduction_ratio", &execution::RebalanceConfig::emergency_reduction_ratio)
+        .def_readwrite("shock_suspend_increases", &execution::RebalanceConfig::shock_suspend_increases);
+
+    py::class_<execution::RebalanceDecision>(m, "RebalanceDecision")
+        .def_readonly("current_weight", &execution::RebalanceDecision::current_weight)
+        .def_readonly("raw_target_weight", &execution::RebalanceDecision::raw_target_weight)
+        .def_readonly("desired_weight", &execution::RebalanceDecision::desired_weight)
+        .def_readonly("current_shares", &execution::RebalanceDecision::current_shares)
+        .def_readonly("target_shares", &execution::RebalanceDecision::target_shares)
+        .def_readonly("delta_shares", &execution::RebalanceDecision::delta_shares)
+        .def_readonly("should_trade", &execution::RebalanceDecision::should_trade)
+        .def_readonly("is_emergency_reduction", &execution::RebalanceDecision::is_emergency_reduction)
+        .def_readonly("blocked_by_shock", &execution::RebalanceDecision::blocked_by_shock)
+        .def_readonly("blocked_by_band", &execution::RebalanceDecision::blocked_by_band)
+        .def_readonly("blocked_by_schedule", &execution::RebalanceDecision::blocked_by_schedule);
+
+    py::class_<execution::Rebalancer>(m, "Rebalancer")
+        .def(py::init<execution::RebalanceConfig>(), py::arg("config") = execution::RebalanceConfig{})
+        .def(
+            "plan",
+            &execution::Rebalancer::plan,
+            py::arg("equity"),
+            py::arg("price"),
+            py::arg("current_shares"),
+            py::arg("target_weight"),
+            py::arg("shock_detected") = false,
+            py::arg("schedule_allows_trade") = true,
+            py::arg("force_emergency") = false);
 
     // --- Polymorphic Strategy Hierarchy ---
     py::class_<Strategy, PyStrategy>(m, "Strategy")
@@ -653,6 +842,58 @@ PYBIND11_MODULE(_core, m) {
         .def("measurement_noise", [](const KalmanIndicatorStrategy& s) {
             return s.filter().measurement_noise();
         });
+
+    py::class_<AdaptiveTrendSnapshot>(m, "AdaptiveTrendSnapshot")
+        .def_readonly("time", &AdaptiveTrendSnapshot::time)
+        .def_readonly("close", &AdaptiveTrendSnapshot::close)
+        .def_readonly("filtered_price", &AdaptiveTrendSnapshot::filtered_price)
+        .def_readonly("velocity", &AdaptiveTrendSnapshot::velocity)
+        .def_readonly("velocity_std", &AdaptiveTrendSnapshot::velocity_std)
+        .def_readonly("trend_score", &AdaptiveTrendSnapshot::trend_score)
+        .def_readonly("signal", &AdaptiveTrendSnapshot::signal)
+        .def_readonly("innovation", &AdaptiveTrendSnapshot::innovation)
+        .def_readonly("innovation_variance", &AdaptiveTrendSnapshot::innovation_variance)
+        .def_readonly("normalized_innovation", &AdaptiveTrendSnapshot::normalized_innovation)
+        .def_readonly("norm_innovation_ewma", &AdaptiveTrendSnapshot::norm_innovation_ewma)
+        .def_readonly("nis_ewma", &AdaptiveTrendSnapshot::nis_ewma)
+        .def_readonly("process_noise_level", &AdaptiveTrendSnapshot::process_noise_level)
+        .def_readonly("process_noise_velocity", &AdaptiveTrendSnapshot::process_noise_velocity)
+        .def_readonly("measurement_noise", &AdaptiveTrendSnapshot::measurement_noise)
+        .def_readonly("bar_volatility", &AdaptiveTrendSnapshot::bar_volatility)
+        .def_readonly("annual_volatility", &AdaptiveTrendSnapshot::annual_volatility)
+        .def_readonly("equity", &AdaptiveTrendSnapshot::equity)
+        .def_readonly("drawdown", &AdaptiveTrendSnapshot::drawdown)
+        .def_readonly("effective_drawdown", &AdaptiveTrendSnapshot::effective_drawdown)
+        .def_readonly("drawdown_multiplier", &AdaptiveTrendSnapshot::drawdown_multiplier)
+        .def_readonly("vol_scale", &AdaptiveTrendSnapshot::vol_scale)
+        .def_readonly("target_weight", &AdaptiveTrendSnapshot::target_weight)
+        .def_readonly("current_weight", &AdaptiveTrendSnapshot::current_weight)
+        .def_readonly("desired_weight", &AdaptiveTrendSnapshot::desired_weight)
+        .def_readonly("current_shares", &AdaptiveTrendSnapshot::current_shares)
+        .def_readonly("target_shares", &AdaptiveTrendSnapshot::target_shares)
+        .def_readonly("delta_shares", &AdaptiveTrendSnapshot::delta_shares)
+        .def_readonly("shock_detected", &AdaptiveTrendSnapshot::shock_detected)
+        .def_readonly("halted", &AdaptiveTrendSnapshot::halted)
+        .def_readonly("blocked_by_shock", &AdaptiveTrendSnapshot::blocked_by_shock)
+        .def_readonly("blocked_by_band", &AdaptiveTrendSnapshot::blocked_by_band)
+        .def_readonly("blocked_by_schedule", &AdaptiveTrendSnapshot::blocked_by_schedule)
+        .def_readonly("is_emergency_reduction", &AdaptiveTrendSnapshot::is_emergency_reduction)
+        .def_readonly("traded", &AdaptiveTrendSnapshot::traded)
+        .def_readonly("is_warmup", &AdaptiveTrendSnapshot::is_warmup);
+
+    py::class_<AdaptiveTrendStrategy, Strategy>(m, "AdaptiveTrendStrategy")
+        .def(
+            py::init([](py::handle cfg_obj) {
+                const auto cfg = unwrap_or_throw(
+                    AdaptiveTrendStrategy::parse_config(py_to_json(cfg_obj)));
+                return std::make_unique<AdaptiveTrendStrategy>(cfg);
+            }),
+            py::arg("config") = py::dict())
+        .def("history", &AdaptiveTrendStrategy::history)
+        .def("clear_history", &AdaptiveTrendStrategy::clear_history)
+        .def("last_estimate", [](const AdaptiveTrendStrategy& s) { return s.filter().last_estimate(); })
+        .def("annual_volatility", [](const AdaptiveTrendStrategy& s) { return s.volatility().annualized(); })
+        .def("drawdown_state", [](const AdaptiveTrendStrategy& s) { return s.drawdown().state(); });
 
     m.def(
         "registered_strategies",

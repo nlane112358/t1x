@@ -20,6 +20,7 @@ struct KalmanConfig {
     double weight_decay = 0.999;          // State transition shrinkage lambda in (0, 1]
     bool non_negative_weights = false;    // Optional w_i >= 0 constraint (intercept exempt)
     std::optional<double> max_abs_weight = 0.05;
+    double max_measurement_noise = 1.0;   // Upper bound on R_t
 };
 
 struct KalmanPrediction {
@@ -59,6 +60,14 @@ private:
     bool has_intercept_ = false;
     std::vector<double> weights_{};
     std::vector<double> cov_{}; // Row-major dim_ x dim_
+    // Pre-allocated scratch buffers so update() performs zero heap allocations.
+    std::vector<double> w_pred_{};
+    std::vector<double> p_pred_{};
+    std::vector<double> px_{};
+    std::vector<double> k_{};
+    std::vector<double> a_{};
+    std::vector<double> ap_{};
+    std::vector<double> p_post_{};
     double r_ = 1e-4;
     std::uint64_t updates_ = 0;
 };

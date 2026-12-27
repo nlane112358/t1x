@@ -155,6 +155,42 @@ class PythonBindingsBacktestTests(unittest.TestCase):
         self.assertEqual(py_strat.fills_seen, 2)
         self.assertEqual(res.metrics.total_fills, 2)
 
+    def test_adaptive_trend_strategy_and_diagnostics(self) -> None:
+        self.assertIn("adaptive_trend", tb.registered_strategies())
+        bars = _make_synthetic_bars(240)
+        strat = tb.AdaptiveTrendStrategy(
+            {
+                "id": "adaptive-spy",
+                "symbol": "SPY",
+                "trend_decay": 0.99,
+                "level_process_noise": 1.0,
+                "velocity_process_noise": 1e-4,
+                "measurement_noise_scale": 0.05,
+                "signal_scale": 0.35,
+                "target_volatility": 0.12,
+                "max_drawdown": 0.10,
+                "rebalance_band": 0.03,
+                "rebalance_every_bars": 5,
+            }
+        )
+        cfg = tb.BacktestConfig()
+        cfg.initial_cash = 100_000.0
+        cfg.warmup_bars = 50
+        cfg.bars_per_year = 252.0
+
+        res = tb.run_backtest(strat, tb.ContractSpec.stock("SPY"), bars, cfg)
+        self.assertEqual(res.metrics.traded_bars, 190)
+        self.assertGreater(res.metrics.total_fills, 0)
+
+        diag_df = tb.adaptive_history_to_dataframe(strat, include_warmup=False)
+        self.assertEqual(len(diag_df), 190)
+        for col in ("filtered_price", "velocity", "trend_score", "normalized_innovation", "nis_ewma", "target_weight"):
+            self.assertIn(col, diag_df.columns)
+
+        # Direct allocator sanity check
+        alloc = tb.Allocator()
+        self.assertAlmostEqual(alloc.evaluate_signal(0.95, 0.10, 0.05).target_weight, 0.2375, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()
