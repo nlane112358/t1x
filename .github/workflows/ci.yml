@@ -1,0 +1,251 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  broker-tests:
+    name: Broker C++ tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libboost-system-dev \
+            libgtest-dev \
+            libspdlog-dev \
+            nlohmann-json3-dev
+
+      - name: Configure, build, and test broker (fake TWS)
+        run: |
+          cmake -S broker -B broker/build-test \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBROKER_BUILD_DAEMON=OFF \
+            -DBUILD_TESTING=ON
+          cmake --build broker/build-test --parallel
+          ctest --test-dir broker/build-test --output-on-failure
+
+  strategy-tests:
+    name: Strategy C++ tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libboost-system-dev \
+            libgtest-dev \
+            libspdlog-dev \
+            nlohmann-json3-dev
+
+      - name: Configure, build, and test strategy
+        run: |
+          cmake -S strategy -B strategy/build-test \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON
+          cmake --build strategy/build-test --parallel
+          ctest --test-dir strategy/build-test --output-on-failure
+
+  backtest-tests:
+    name: Backtest pybind11 tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install C++ and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            libboost-system-dev \
+            libspdlog-dev \
+            nlohmann-json3-dev
+          python -m pip install --upgrade pip
+          python -m pip install "pybind11>=2.12" "pandas>=2.2"
+
+      - name: Build pybind11 extension
+        working-directory: backtest
+        run: |
+          PYBIND11_DIR="$(python -m pybind11 --cmakedir)"
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPython_EXECUTABLE="$(command -v python)" \
+            -Dpybind11_DIR="$PYBIND11_DIR"
+          cmake --build build --parallel
+
+      - name: Run Python backtest test suite
+        working-directory: backtest
+        env:
+          PYTHONPATH: .
+        run: python -m unittest discover -s tests -v
+
+  monitoring-tests:
+    name: Monitoring tests & Postgres check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: t1x
+          POSTGRES_USER: t1x
+          POSTGRES_PASSWORD: t1x_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U t1x -d t1x"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check and run exporter/recorder unit tests
+        run: |
+          python -m py_compile \
+            monitoring/exporter/exporter.py \
+            monitoring/recorder/recorder.py \
+            monitoring/tests/test_exporter.py \
+            monitoring/tests/test_recorder.py
+          python -m unittest discover -s monitoring/tests -v
+
+      - name: Validate Prometheus config and alert rules
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v3 check config /etc/prometheus/prometheus.yml
+
+      - name: Verify PostgreSQL schema and PostgresStorage round-trip
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: t1x
+          POSTGRES_USER: t1x
+          POSTGRES_PASSWORD: t1x_ci_password
+          SCHEMA_SQL_PATH: monitoring/db/init.sql
+        run: |
+          python -m pip install -r monitoring/recorder/requirements.txt
+          python - <<'PY'
+          import sys
+          from datetime import datetime, timedelta, timezone
+          sys.path.insert(0, "monitoring/recorder")
+          import recorder
+
+          cfg = recorder.RecorderConfig.from_env()
+          store = recorder.PostgresStorage(cfg)
+          try:
+              assert store.ping(), "PostgreSQL ping failed"
+              # Re-run schema initialization to confirm idempotency.
+              now = datetime.now(timezone.utc)
+              order = {
+                  "client_id": 1,
+                  "order_id": 100,
+                  "contract": {"con_id": 756733, "symbol": "SPY", "sec_type": "STK", "exchange": "SMART", "currency": "USD"},
+                  "action": "BUY",
+                  "order_type": "LMT",
+                  "total_quantity": 10,
+                  "status": "Submitted",
+                  "filled": 0,
+                  "remaining": 10,
+                  "updated_at_ms": int(now.timestamp() * 1000),
+              }
+              exe = {
+                  "exec_id": "ci-exec-1",
+                  "order_id": 100,
+                  "client_id": 1,
+                  "account": "DU_CI",
+                  "contract": {"con_id": 756733, "symbol": "SPY", "sec_type": "STK", "exchange": "ARCA", "currency": "USD"},
+                  "side": "BOT",
+                  "shares": 10,
+                  "price": 500.0,
+              }
+              store.write_snapshot(
+                  recorder._extract_broker_snapshot_row({"connected": True}, now),
+                  recorder._extract_account_snapshot_rows({"DU_CI": {"account": "DU_CI", "base_currency": "USD", "net_liquidation": 100000.0}}, None, now),
+                  recorder._extract_position_snapshot_rows([{"account": "DU_CI", "con_id": 756733, "symbol": "SPY", "position": 10.0}], now),
+                  [recorder._extract_order_row(order, now)],
+                  [recorder._extract_execution_row(exe, now)],
+              )
+              # Newer Filled event followed by stale Submitted snapshot must stay Filled.
+              later = now + timedelta(seconds=5)
+              filled = dict(order, status="Filled", filled=10, remaining=0, updated_at_ms=int(later.timestamp() * 1000))
+              store.write_event(
+                  recorder._extract_event_row({"event": "order_status", "seq": 1, "ts": int(later.timestamp() * 1000), "data": filled}, later),
+                  "order_status",
+                  filled,
+                  later,
+              )
+              store.write_event(
+                  recorder._extract_event_row({"event": "commission", "seq": 2, "ts": int(later.timestamp() * 1000), "data": {"exec_id": "ci-exec-1", "currency": "USD", "commission_and_fees": 1.0, "realized_pnl": 25.0}}, later),
+                  "commission",
+                  {"exec_id": "ci-exec-1", "currency": "USD", "commission_and_fees": 1.0, "realized_pnl": 25.0},
+                  later,
+              )
+              store.write_snapshot(
+                  recorder._extract_broker_snapshot_row({"connected": True}, later),
+                  [],
+                  [],
+                  [recorder._extract_order_row(order, now)],
+                  [recorder._extract_execution_row(exe, later)],
+              )
+              with store._conn.cursor() as cur:
+                  cur.execute("SELECT status FROM orders WHERE client_id = 1 AND order_id = 100")
+                  assert cur.fetchone()[0] == "Filled"
+                  cur.execute("SELECT commission, realized_pnl FROM executions WHERE exec_id = 'ci-exec-1'")
+                  assert cur.fetchone() == (1.0, 25.0)
+              assert store.prune_snapshots(now + timedelta(days=1)) == 4
+          finally:
+              store.close()
+          print("PostgreSQL smoke test passed")
+          PY
+
+  docker-checks:
+    name: Compose config & image builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Compose files
+        run: |
+          TWS_USERID=ci TWS_PASSWORD=ci docker compose -f broker/compose.yaml config --quiet
+          docker compose -f monitoring/compose.yaml config --quiet
+
+      - name: Build Docker images
+        # broker/Dockerfile and broker/gateway/Dockerfile download external IBKR
+        # installers at build time and are intentionally excluded from PR CI.
+        run: |
+          docker build -t t1x-strategy:ci strategy
+          docker build -t t1x-broker-exporter:ci monitoring/exporter
+          docker build -t t1x-broker-recorder:ci -f monitoring/recorder/Dockerfile monitoring
