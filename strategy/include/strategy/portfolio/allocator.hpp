@@ -4,8 +4,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace strategy::portfolio {
+
+enum class SignalMapping {
+    Tanh,          // tanh(s / k) in [-1, 1]
+    GaussianCdf,   // Phi(s + bias) in [0, 1] (exact Bayesian P(mu > 0))
+    AsymmetricCdf, // min(1, 2 * Phi(s + bias)) in [0, 1] (full weight when P >= 0.50)
+};
 
 struct AllocationConfig {
     double target_volatility = 0.10;
@@ -16,6 +23,8 @@ struct AllocationConfig {
     bool allow_short = false;
     bool use_volatility_targeting = true;
     bool use_drawdown_scaling = true;
+    SignalMapping signal_mapping = SignalMapping::Tanh;
+    double signal_bias = 0.0; // Optional prior drift bias for CDF mappings (e.g., 0.0, 0.25, 0.50)
 
     [[nodiscard]] Result<void> validate() const {
         if (!std::isfinite(target_volatility) || target_volatility <= 0.0) {
@@ -32,6 +41,9 @@ struct AllocationConfig {
         }
         if (!std::isfinite(signal_scale) || signal_scale <= 0.0) {
             return std::unexpected("AllocationConfig::signal_scale must be finite and > 0");
+        }
+        if (!std::isfinite(signal_bias)) {
+            return std::unexpected("AllocationConfig::signal_bias must be finite");
         }
         return {};
     }
@@ -75,14 +87,43 @@ public:
 
         const double score =
             s.velocity / std::sqrt(std::max(s.velocity_variance, 1e-16));
-        const double signal =
-            std::tanh(score / std::max(cfg_.signal_scale, 1e-12));
-
-        AllocationDecision out = evaluate_signal(
-            signal,
+        return evaluate_score(
+            score,
             s.annual_volatility,
             s.drawdown,
             s.drawdown_multiplier_override);
+    }
+
+    // Evaluates allocation directly from a pre-standardized trend score (e.g., from a multi-speed ensemble).
+    [[nodiscard]] AllocationDecision evaluate_score(
+        double score,
+        double annual_volatility,
+        double drawdown,
+        double drawdown_multiplier_override = -1.0) const noexcept {
+        if (!std::isfinite(score) || !std::isfinite(annual_volatility) || !std::isfinite(drawdown)) {
+            return {};
+        }
+
+        double signal = 0.0;
+        switch (cfg_.signal_mapping) {
+            case SignalMapping::Tanh:
+                signal = std::tanh(score / std::max(cfg_.signal_scale, 1e-12));
+                break;
+            case SignalMapping::GaussianCdf:
+                signal = 0.5 * std::erfc(-(score + cfg_.signal_bias) / std::numbers::sqrt2);
+                break;
+            case SignalMapping::AsymmetricCdf: {
+                const double p = 0.5 * std::erfc(-(score + cfg_.signal_bias) / std::numbers::sqrt2);
+                signal = std::min(1.0, 2.0 * p);
+                break;
+            }
+        }
+
+        AllocationDecision out = evaluate_signal(
+            signal,
+            annual_volatility,
+            drawdown,
+            drawdown_multiplier_override);
         out.trend_score = score;
         return out;
     }

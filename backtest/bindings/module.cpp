@@ -3,6 +3,7 @@
 #include "strategy/indicator.hpp"
 #include "strategy/kalman.hpp"
 #include "strategy/models/kalman.hpp"
+#include "strategy/models/kalman_ensemble.hpp"
 #include "strategy/models/volatility.hpp"
 #include "strategy/portfolio/allocator.hpp"
 #include "strategy/portfolio/drawdown.hpp"
@@ -655,6 +656,44 @@ PYBIND11_MODULE(_core, m) {
             py::arg("prior_return_variance") = std::nullopt,
             py::arg("bid_ask_spread_rel") = std::nullopt);
 
+    py::class_<models::EnsembleEstimate>(m, "EnsembleEstimate")
+        .def_readonly("fast", &models::EnsembleEstimate::fast)
+        .def_readonly("medium", &models::EnsembleEstimate::medium)
+        .def_readonly("slow", &models::EnsembleEstimate::slow)
+        .def_readonly("trend_score", &models::EnsembleEstimate::trend_score)
+        .def_readonly("horizon_agreement", &models::EnsembleEstimate::horizon_agreement)
+        .def_readonly("filtered_price", &models::EnsembleEstimate::filtered_price)
+        .def_readonly("velocity", &models::EnsembleEstimate::velocity)
+        .def_readonly("velocity_variance", &models::EnsembleEstimate::velocity_variance)
+        .def_readonly("normalized_innovation", &models::EnsembleEstimate::normalized_innovation)
+        .def_readonly("norm_innovation_ewma", &models::EnsembleEstimate::norm_innovation_ewma)
+        .def_readonly("nis_ewma_max", &models::EnsembleEstimate::nis_ewma_max)
+        .def_readonly("shock_detected", &models::EnsembleEstimate::shock_detected)
+        .def_readonly("ready", &models::EnsembleEstimate::ready);
+
+    py::class_<models::MultiSpeedKalmanEnsemble>(m, "MultiSpeedKalmanEnsemble")
+        .def(py::init<>())
+        .def("reset", &models::MultiSpeedKalmanEnsemble::reset)
+        .def("ready", &models::MultiSpeedKalmanEnsemble::ready)
+        .def("last_estimate", &models::MultiSpeedKalmanEnsemble::last_estimate)
+        .def("forecast_horizon", &models::MultiSpeedKalmanEnsemble::forecast_horizon, py::arg("horizon_days"))
+        .def_static(
+            "persistence_factor",
+            &models::MultiSpeedKalmanEnsemble::persistence_factor,
+            py::arg("phi"),
+            py::arg("horizon_days"))
+        .def(
+            "update",
+            [](models::MultiSpeedKalmanEnsemble& ens,
+               double log_price,
+               std::optional<double> prior_return_variance,
+               std::optional<double> bid_ask_spread_rel) {
+                return unwrap_or_throw(ens.update(log_price, prior_return_variance, bid_ask_spread_rel));
+            },
+            py::arg("log_price"),
+            py::arg("prior_return_variance") = std::nullopt,
+            py::arg("bid_ask_spread_rel") = std::nullopt);
+
     py::class_<models::VolatilityConfig>(m, "VolatilityConfig")
         .def(py::init<>())
         .def_readwrite("decay", &models::VolatilityConfig::decay)
@@ -706,6 +745,11 @@ PYBIND11_MODULE(_core, m) {
             return unwrap_or_throw(d.update(equity));
         });
 
+    py::enum_<portfolio::SignalMapping>(m, "SignalMapping")
+        .value("Tanh", portfolio::SignalMapping::Tanh)
+        .value("GaussianCdf", portfolio::SignalMapping::GaussianCdf)
+        .value("AsymmetricCdf", portfolio::SignalMapping::AsymmetricCdf);
+
     py::class_<portfolio::AllocationConfig>(m, "AllocationConfig")
         .def(py::init<>())
         .def_readwrite("target_volatility", &portfolio::AllocationConfig::target_volatility)
@@ -715,7 +759,9 @@ PYBIND11_MODULE(_core, m) {
         .def_readwrite("signal_scale", &portfolio::AllocationConfig::signal_scale)
         .def_readwrite("allow_short", &portfolio::AllocationConfig::allow_short)
         .def_readwrite("use_volatility_targeting", &portfolio::AllocationConfig::use_volatility_targeting)
-        .def_readwrite("use_drawdown_scaling", &portfolio::AllocationConfig::use_drawdown_scaling);
+        .def_readwrite("use_drawdown_scaling", &portfolio::AllocationConfig::use_drawdown_scaling)
+        .def_readwrite("signal_mapping", &portfolio::AllocationConfig::signal_mapping)
+        .def_readwrite("signal_bias", &portfolio::AllocationConfig::signal_bias);
 
     py::class_<portfolio::MarketState>(m, "MarketState")
         .def(py::init<>())
@@ -735,6 +781,13 @@ PYBIND11_MODULE(_core, m) {
     py::class_<portfolio::Allocator>(m, "Allocator")
         .def(py::init<portfolio::AllocationConfig>(), py::arg("config") = portfolio::AllocationConfig{})
         .def("evaluate", &portfolio::Allocator::evaluate)
+        .def(
+            "evaluate_score",
+            &portfolio::Allocator::evaluate_score,
+            py::arg("score"),
+            py::arg("annual_volatility"),
+            py::arg("drawdown"),
+            py::arg("drawdown_multiplier_override") = -1.0)
         .def(
             "evaluate_signal",
             &portfolio::Allocator::evaluate_signal,

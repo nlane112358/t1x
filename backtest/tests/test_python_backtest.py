@@ -191,6 +191,25 @@ class PythonBindingsBacktestTests(unittest.TestCase):
         alloc = tb.Allocator()
         self.assertAlmostEqual(alloc.evaluate_signal(0.95, 0.10, 0.05).target_weight, 0.2375, places=9)
 
+        # Multi-speed ensemble and GaussianCdf mapping check
+        ens = tb.MultiSpeedKalmanEnsemble()
+        lp = 5.0
+        for _ in range(40):
+            lp += 0.001
+            est = ens.update(lp, 1e-4)
+        self.assertTrue(est.ready)
+        self.assertGreater(est.fast.velocity, est.slow.velocity)
+        mu_h, var_h = ens.forecast_horizon(10.0)
+        self.assertGreater(mu_h, 0.0)
+        self.assertGreater(var_h, 0.0)
+
+        cdf_cfg = tb.AllocationConfig()
+        cdf_cfg.signal_mapping = tb.SignalMapping.GaussianCdf
+        cdf_cfg.use_volatility_targeting = False
+        cdf_cfg.use_drawdown_scaling = False
+        cdf_alloc = tb.Allocator(cdf_cfg)
+        self.assertAlmostEqual(cdf_alloc.evaluate_score(0.0, 0.15, 0.0).signal, 0.50, places=12)
+
 
 if __name__ == "__main__":
     unittest.main()

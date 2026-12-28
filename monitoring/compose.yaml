@@ -1,0 +1,161 @@
+services:
+  postgres:
+    image: "${POSTGRES_IMAGE:-postgres:17-alpine}"
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-t1x}"
+      POSTGRES_USER: "${POSTGRES_USER:-t1x}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-t1x_dev_change_me}"
+    ports:
+      - "${POSTGRES_BIND:-127.0.0.1:5432}:5432"
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-t1x}\" -d \"$${POSTGRES_DB:-t1x}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - monitoring
+
+  broker-exporter:
+    build:
+      context: ./exporter
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "10001:10001"
+    environment:
+      IBKRD_SOCKET: "${IBKRD_SOCKET:-/run/ibkrd/ibkrd.sock}"
+      EXPORTER_HOST: "0.0.0.0"
+      EXPORTER_PORT: "9108"
+      IPC_TIMEOUT_SECONDS: "${IPC_TIMEOUT_SECONDS:-3.0}"
+      EMPTY_REFRESH_COOLDOWN_SECONDS: "${EMPTY_REFRESH_COOLDOWN_SECONDS:-30.0}"
+      ENABLE_EVENT_STREAM: "${ENABLE_EVENT_STREAM:-true}"
+      LOG_LEVEL: "${EXPORTER_LOG_LEVEL:-INFO}"
+    ports:
+      - "${EXPORTER_BIND:-127.0.0.1:9108}:9108"
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ibkrd-run:/run/ibkrd
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - monitoring
+
+  broker-recorder:
+    build:
+      context: .
+      dockerfile: recorder/Dockerfile
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      IBKRD_SOCKET: "${IBKRD_SOCKET:-/run/ibkrd/ibkrd.sock}"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: "${POSTGRES_DB:-t1x}"
+      POSTGRES_USER: "${POSTGRES_USER:-t1x}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-t1x_dev_change_me}"
+      RECORDER_HOST: "0.0.0.0"
+      RECORDER_PORT: "9109"
+      IPC_TIMEOUT_SECONDS: "${IPC_TIMEOUT_SECONDS:-3.0}"
+      SNAPSHOT_INTERVAL_SECONDS: "${SNAPSHOT_INTERVAL_SECONDS:-30.0}"
+      EMPTY_REFRESH_COOLDOWN_SECONDS: "${EMPTY_REFRESH_COOLDOWN_SECONDS:-30.0}"
+      RECORDER_TOPICS: "${RECORDER_TOPICS:-order_status,execution,commission,risk,connection}"
+      SNAPSHOT_RETENTION_DAYS: "${SNAPSHOT_RETENTION_DAYS:-0}"
+      SCHEMA_SQL_PATH: "/app/init.sql"
+      LOG_LEVEL: "${RECORDER_LOG_LEVEL:-INFO}"
+    ports:
+      - "${RECORDER_BIND:-127.0.0.1:9109}:9109"
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ibkrd-run:/run/ibkrd
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - monitoring
+
+  prometheus:
+    image: "${PROMETHEUS_IMAGE:-prom/prometheus:v3}"
+    restart: unless-stopped
+    depends_on:
+      broker-exporter:
+        condition: service_healthy
+      broker-recorder:
+        condition: service_healthy
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-30d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}
+      - --web.enable-lifecycle
+    ports:
+      - "${PROMETHEUS_BIND:-127.0.0.1:9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/healthy >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - monitoring
+
+  grafana:
+    image: "${GRAFANA_IMAGE:-grafana/grafana:13.4.1}"
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-admin}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/t1x-broker-overview.json
+      POSTGRES_DB: "${POSTGRES_DB:-t1x}"
+      POSTGRES_USER: "${POSTGRES_USER:-t1x}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-t1x_dev_change_me}"
+    ports:
+      - "${GRAFANA_BIND:-127.0.0.1:3000}:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - monitoring
+
+volumes:
+  ibkrd-run:
+    external: true
+    name: "${IBKRD_VOLUME:-broker_ibkrd-run}"
+  postgres-data:
+  prometheus-data:
+  grafana-data:
+
+networks:
+  monitoring:
+    driver: bridge

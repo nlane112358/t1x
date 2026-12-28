@@ -2,6 +2,7 @@
 #include "strategy/execution/rebalancer.hpp"
 #include "strategy/kalman.hpp"
 #include "strategy/models/kalman.hpp"
+#include "strategy/models/kalman_ensemble.hpp"
 #include "strategy/models/volatility.hpp"
 #include "strategy/portfolio/allocator.hpp"
 #include "strategy/portfolio/drawdown.hpp"
@@ -285,4 +286,58 @@ TEST(KalmanRegressorHygieneTest, ClampsMeasurementNoiseAndRejectsNonFinitePredic
         EXPECT_GE(kf.measurement_noise(), cfg.min_measurement_noise);
         EXPECT_LE(kf.measurement_noise(), cfg.max_measurement_noise);
     }
+}
+
+TEST(MultiSpeedEnsembleAndCdfTest, TracksMultiHorizonForecastsAndCdfMappings) {
+    models::MultiSpeedKalmanEnsemble ens;
+    ASSERT_TRUE(ens.config().validate().has_value());
+
+    double log_p = 5.0;
+    models::EnsembleEstimate last{};
+    for (int i = 0; i < 80; ++i) {
+        log_p += 0.001;
+        auto r = ens.update(log_p, 1e-4);
+        ASSERT_TRUE(r.has_value());
+        last = *r;
+    }
+    EXPECT_TRUE(last.ready);
+    EXPECT_GT(last.fast.velocity, last.medium.velocity);
+    EXPECT_GT(last.medium.velocity, last.slow.velocity);
+    EXPECT_NEAR(last.trend_score,
+                0.20 * last.fast.trend_score + 0.35 * last.medium.trend_score + 0.45 * last.slow.trend_score,
+                1e-12);
+    EXPECT_DOUBLE_EQ(last.horizon_agreement, 1.0);
+
+    const auto [mu_h, var_h] = ens.forecast_horizon(10.0);
+    EXPECT_GT(mu_h, 0.0);
+    EXPECT_GT(var_h, 0.0);
+
+    portfolio::AllocationConfig cdf_cfg{};
+    cdf_cfg.signal_mapping = portfolio::SignalMapping::GaussianCdf;
+    cdf_cfg.signal_bias = 0.0;
+    cdf_cfg.use_volatility_targeting = false;
+    cdf_cfg.use_drawdown_scaling = false;
+    portfolio::Allocator cdf_alloc(cdf_cfg);
+    EXPECT_NEAR(cdf_alloc.evaluate_score(0.0, 0.15, 0.0).signal, 0.50, 1e-12);
+    EXPECT_NEAR(cdf_alloc.evaluate_score(1.0, 0.15, 0.0).signal, 0.841344746, 1e-7);
+
+    cdf_cfg.signal_mapping = portfolio::SignalMapping::AsymmetricCdf;
+    portfolio::Allocator asym_alloc(cdf_cfg);
+    EXPECT_DOUBLE_EQ(asym_alloc.evaluate_score(0.0, 0.15, 0.0).signal, 1.0);
+    EXPECT_NEAR(asym_alloc.evaluate_score(-1.0, 0.15, 0.0).signal, 0.317310508, 1e-7);
+
+    // Strategy config parsing supports ensemble + dual volatility + cdf mapping
+    auto strat = StrategyRegistry::global().create("adaptive_trend", json{
+        {"id", "ens-spy"},
+        {"symbol", "SPY"},
+        {"use_ensemble", true},
+        {"use_dual_volatility", true},
+        {"fast_volatility_decay", 0.90},
+        {"shock_cooldown_bars", 5},
+        {"signal_mapping", "cdf"},
+        {"signal_bias", 0.25},
+        {"target_volatility", 0.12},
+        {"rebalance_every_bars", 10},
+    });
+    ASSERT_TRUE(strat.has_value()) << strat.error();
 }

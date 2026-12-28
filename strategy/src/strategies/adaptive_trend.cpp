@@ -42,7 +42,14 @@ Result<void> AdaptiveTrendConfig::validate() const {
         return std::unexpected("AdaptiveTrendStrategy 'limit_slippage_bps' must be finite and >= 0");
     }
     if (auto r = kalman.validate(); !r) return r;
+    if (use_ensemble) {
+        if (auto r = ensemble.validate(); !r) return r;
+    }
     if (auto r = volatility.validate(); !r) return r;
+    if (use_dual_volatility &&
+        (!std::isfinite(fast_volatility_decay) || fast_volatility_decay < 0.0 || fast_volatility_decay >= 1.0)) {
+        return std::unexpected("AdaptiveTrendStrategy 'fast_volatility_decay' must be in [0, 1)");
+    }
     if (auto r = drawdown.validate(); !r) return r;
     if (auto r = allocation.validate(); !r) return r;
     if (auto r = rebalance.validate(); !r) return r;
@@ -52,7 +59,15 @@ Result<void> AdaptiveTrendConfig::validate() const {
 AdaptiveTrendStrategy::AdaptiveTrendStrategy(AdaptiveTrendConfig config)
     : config_(std::move(config)),
       model_(config_.kalman),
+      ensemble_(config_.ensemble),
       volatility_(config_.volatility),
+      fast_volatility_(models::VolatilityConfig{
+          .decay = config_.fast_volatility_decay,
+          .bars_per_year = config_.volatility.bars_per_year,
+          .min_samples = config_.volatility.min_samples,
+          .min_variance = config_.volatility.min_variance,
+          .max_variance = config_.volatility.max_variance,
+      }),
       drawdown_(config_.drawdown),
       allocator_(config_.allocation),
       rebalancer_(config_.rebalance) {}
@@ -116,6 +131,10 @@ Result<AdaptiveTrendConfig> AdaptiveTrendStrategy::parse_config(const nlohmann::
     cfg.volatility.min_samples = j.value("min_volatility_samples", cfg.volatility.min_samples);
     cfg.volatility.min_variance = j.value("min_return_variance", cfg.volatility.min_variance);
     cfg.volatility.max_variance = j.value("max_return_variance", cfg.volatility.max_variance);
+    cfg.use_ensemble = j.value("use_ensemble", cfg.use_ensemble);
+    cfg.use_dual_volatility = j.value("use_dual_volatility", cfg.use_dual_volatility);
+    cfg.fast_volatility_decay = j.value("fast_volatility_decay", cfg.fast_volatility_decay);
+    cfg.shock_cooldown_bars = j.value("shock_cooldown_bars", cfg.shock_cooldown_bars);
 
     // Drawdown & allocation fields
     const double max_dd = j.value("max_drawdown", cfg.allocation.max_drawdown);
@@ -136,6 +155,19 @@ Result<AdaptiveTrendConfig> AdaptiveTrendStrategy::parse_config(const nlohmann::
     cfg.allocation.allow_short = j.value("allow_short", cfg.allocation.allow_short);
     cfg.allocation.use_volatility_targeting =
         j.value("use_volatility_targeting", cfg.allocation.use_volatility_targeting);
+    cfg.allocation.signal_bias = j.value("signal_bias", cfg.allocation.signal_bias);
+    if (j.contains("signal_mapping")) {
+        const std::string sm = to_lower_ascii(j.at("signal_mapping").get<std::string>());
+        if (sm == "tanh") {
+            cfg.allocation.signal_mapping = portfolio::SignalMapping::Tanh;
+        } else if (sm == "cdf" || sm == "gaussian_cdf" || sm == "bayes") {
+            cfg.allocation.signal_mapping = portfolio::SignalMapping::GaussianCdf;
+        } else if (sm == "asym_cdf" || sm == "asym_bayes") {
+            cfg.allocation.signal_mapping = portfolio::SignalMapping::AsymmetricCdf;
+        } else {
+            return std::unexpected("unknown signal_mapping '" + sm + "'");
+        }
+    }
 
     // Rebalancer fields
     cfg.rebalance.rebalance_band = j.value("rebalance_band", cfg.rebalance.rebalance_band);
@@ -220,11 +252,14 @@ void AdaptiveTrendStrategy::on_warmup_bars(
     const ContractSpec&,
     std::span<const BarData> bars) {
     model_.reset();
+    ensemble_.reset();
     volatility_.reset();
+    fast_volatility_.reset();
     drawdown_.reset();
     sma_closes_.clear();
     last_bar_time_.reset();
     trading_bar_index_ = 0;
+    shock_cooldown_remaining_ = 0;
     history_.clear();
 
     for (const auto& bar : bars) {
@@ -262,16 +297,53 @@ void AdaptiveTrendStrategy::step_bar(
     const std::optional<double> spread_rel =
         allow_trading ? quote_spread_rel(ctx) : std::nullopt;
 
-    // 2. Update two-state damped adaptive Kalman filter on log(price).
-    const auto estimate_res = model_.update(std::log(price), prior_var, spread_rel);
-    if (!estimate_res) {
-        spdlog::warn("[{}] Kalman update rejected: {}", config_.instance_id, estimate_res.error());
-        return;
+    // 2. Update single two-state Kalman filter (and optional multi-speed ensemble) on log(price).
+    const double log_p = std::log(price);
+    models::KalmanEstimate est{};
+    bool shock_flag = false;
+    double trend_score = 0.0;
+    bool kalman_ready = false;
+
+    if (config_.use_ensemble) {
+        const auto ens_res = ensemble_.update(log_p, prior_var, spread_rel);
+        if (!ens_res) {
+            spdlog::warn("[{}] Kalman ensemble update rejected: {}", config_.instance_id, ens_res.error());
+            return;
+        }
+        est = ens_res->slow;
+        est.velocity = ens_res->velocity;
+        est.velocity_variance = ens_res->velocity_variance;
+        est.velocity_std = std::sqrt(std::max(ens_res->velocity_variance, 1e-16));
+        est.trend_score = ens_res->trend_score;
+        est.norm_innovation_ewma = ens_res->norm_innovation_ewma;
+        est.nis_ewma = ens_res->nis_ewma_max;
+        est.shock_detected = ens_res->shock_detected;
+        est.ready = ens_res->ready;
+        trend_score = ens_res->trend_score;
+        shock_flag = ens_res->shock_detected;
+        kalman_ready = ens_res->ready;
+    } else {
+        const auto estimate_res = model_.update(log_p, prior_var, spread_rel);
+        if (!estimate_res) {
+            spdlog::warn("[{}] Kalman update rejected: {}", config_.instance_id, estimate_res.error());
+            return;
+        }
+        est = *estimate_res;
+        trend_score = est.trend_score;
+        shock_flag = est.shock_detected;
+        kalman_ready = est.ready;
     }
-    const auto& est = *estimate_res;
+
+    if (shock_flag) {
+        shock_cooldown_remaining_ = config_.shock_cooldown_bars;
+    } else if (shock_cooldown_remaining_ > 0) {
+        --shock_cooldown_remaining_;
+    }
+    const bool effective_shock = shock_flag || (shock_cooldown_remaining_ > 0);
 
     // 3. Update EWMA volatility strictly AFTER Kalman prediction/update.
     (void)volatility_.update(price);
+    (void)fast_volatility_.update(price);
 
     // 4. Maintain SMA window for optional SMA+allocator ablation mode.
     sma_closes_.push_back(price);
@@ -280,11 +352,15 @@ void AdaptiveTrendStrategy::step_bar(
     }
 
     const bool signal_ready = (config_.signal_source == AdaptiveSignalSource::Kalman)
-        ? est.ready
+        ? kalman_ready
         : (sma_closes_.size() >= config_.sma_slow_period);
 
-    const double annual_vol = volatility_.annualized();
-    const double bar_vol = volatility_.bar_volatility();
+    const double annual_vol = config_.use_dual_volatility
+        ? std::max(fast_volatility_.annualized(), volatility_.annualized())
+        : volatility_.annualized();
+    const double bar_vol = config_.use_dual_volatility
+        ? std::max(fast_volatility_.bar_volatility(), volatility_.bar_volatility())
+        : volatility_.bar_volatility();
 
     AdaptiveTrendSnapshot snap{};
     snap.time = bar.time;
@@ -349,13 +425,11 @@ void AdaptiveTrendStrategy::step_bar(
 
     portfolio::AllocationDecision alloc{};
     if (config_.signal_source == AdaptiveSignalSource::Kalman) {
-        alloc = allocator_.evaluate(portfolio::MarketState{
-            .velocity = est.velocity,
-            .velocity_variance = est.velocity_variance,
-            .annual_volatility = annual_vol,
-            .drawdown = dd.effective_drawdown,
-            .drawdown_multiplier_override = dd.risk_multiplier,
-        });
+        alloc = allocator_.evaluate_score(
+            trend_score,
+            annual_vol,
+            dd.effective_drawdown,
+            dd.risk_multiplier);
     } else {
         const double sma_sig = compute_sma_signal().value_or(0.0);
         alloc = allocator_.evaluate_signal(
@@ -381,7 +455,7 @@ void AdaptiveTrendStrategy::step_bar(
         price,
         current_shares,
         target_weight,
-        est.shock_detected,
+        effective_shock,
         schedule_allows_trade,
         force_emergency);
 

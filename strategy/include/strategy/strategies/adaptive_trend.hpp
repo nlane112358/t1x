@@ -2,6 +2,7 @@
 
 #include "strategy/execution/rebalancer.hpp"
 #include "strategy/models/kalman.hpp"
+#include "strategy/models/kalman_ensemble.hpp"
 #include "strategy/models/volatility.hpp"
 #include "strategy/portfolio/allocator.hpp"
 #include "strategy/portfolio/drawdown.hpp"
@@ -40,7 +41,12 @@ struct AdaptiveTrendConfig {
     std::size_t sma_slow_period = 30;
 
     models::AdaptiveKalmanConfig kalman{};
+    models::EnsembleConfig ensemble{};
+    bool use_ensemble = false;
     models::VolatilityConfig volatility{};
+    bool use_dual_volatility = false;
+    double fast_volatility_decay = 0.90;
+    std::uint64_t shock_cooldown_bars = 0; // Block increases for N bars after shock
     portfolio::DrawdownConfig drawdown{};
     portfolio::AllocationConfig allocation{};
     execution::RebalanceConfig rebalance{};
@@ -133,7 +139,9 @@ private:
 
     AdaptiveTrendConfig config_;
     models::AdaptiveKalmanFilter model_;
+    models::MultiSpeedKalmanEnsemble ensemble_;
     models::EwmaVolatility volatility_;
+    models::EwmaVolatility fast_volatility_;
     portfolio::DrawdownTracker drawdown_;
     portfolio::Allocator allocator_;
     execution::Rebalancer rebalancer_;
@@ -141,6 +149,7 @@ private:
     std::deque<double> sma_closes_{};
     std::optional<std::string> last_bar_time_{};
     std::size_t trading_bar_index_ = 0;
+    std::uint64_t shock_cooldown_remaining_ = 0;
     std::vector<AdaptiveTrendSnapshot> history_{};
 };
 

@@ -1,0 +1,144 @@
+groups:
+  - name: t1x_broker
+    rules:
+      - alert: T1xBrokerExporterDown
+        expr: up{job="t1x-broker-exporter"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "t1x broker exporter is unreachable"
+          description: "Prometheus cannot scrape t1x-broker-exporter ({{ $labels.instance }}) for more than 1m."
+
+      - alert: T1xBrokerDisconnected
+        expr: t1x_broker_connected == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Broker daemon disconnected from IB Gateway"
+          description: "t1x_broker_connected has been 0 for more than 1m."
+
+      - alert: T1xBrokerExporterScrapeFailing
+        expr: t1x_exporter_scrape_success == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Broker exporter cannot query broker IPC socket"
+          description: "t1x_exporter_scrape_success has been 0 for more than 1m."
+
+      - alert: T1xBrokerKillSwitchTripped
+        expr: t1x_broker_risk_kill_switch_tripped == 1
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Broker daily drawdown kill-switch is tripped"
+          description: "Trading is halted by the broker kill-switch. Inspect broker logs and risk status."
+
+      - alert: T1xBrokerEventStreamDisconnected
+        expr: t1x_broker_event_stream_connected == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Broker push event stream disconnected"
+          description: "The exporter's subscribe stream to the broker has been down for more than 2m."
+
+      - alert: T1xBrokerPacingViolations
+        expr: increase(t1x_broker_pacing_violations_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "IBKR historical pacing violation detected"
+          description: "Broker recorded {{ $value }} pacing violation(s) in the last 5m."
+
+      - alert: T1xBrokerPacingNearMessageLimit
+        expr: >
+          (t1x_broker_pacing_max_messages_per_1s > 0)
+          and (t1x_broker_pacing_messages_last_1s / t1x_broker_pacing_max_messages_per_1s > 0.8)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Broker outbound message rate near IBKR limit"
+          description: "Messages/1s exceeded 80% of max_messages_per_1s for 1m."
+
+      - alert: T1xBrokerPacingNearHistoricalLimit
+        expr: >
+          (t1x_broker_pacing_max_historical_per_10m > 0)
+          and (t1x_broker_pacing_historical_last_10m / t1x_broker_pacing_max_historical_per_10m > 0.8)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Broker historical request rate near IBKR limit"
+          description: "Historical requests/10m exceeded 80% of max_historical_per_10m for 1m."
+
+      - alert: T1xBrokerOrderRejected
+        expr: increase(t1x_broker_risk_events_total{type="order_rejected"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pre-trade risk rejected one or more orders"
+          description: "{{ $value }} order_rejected risk event(s) observed in the last 5m."
+
+      - alert: T1xBrokerSubscriberLag
+        expr: increase(t1x_broker_subscriber_lag_dropped_events_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Broker event subscriber dropped events"
+          description: "Exporter subscription lagged and dropped {{ $value }} event(s) in the last 5m."
+
+      - alert: T1xBrokerDrawdownHigh
+        expr: >
+          (
+            (t1x_broker_risk_max_daily_drawdown > 0)
+            and ((-t1x_broker_risk_last_daily_pnl) / t1x_broker_risk_max_daily_drawdown >= 0.75)
+          )
+          or
+          (
+            (t1x_broker_risk_max_daily_drawdown_pct > 0)
+            and (t1x_broker_risk_last_net_liquidation > 0)
+            and ((-t1x_broker_risk_last_daily_pnl) / (t1x_broker_risk_last_net_liquidation * t1x_broker_risk_max_daily_drawdown_pct) >= 0.75)
+          )
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Daily drawdown reached 75% of configured risk limit"
+          description: "Account daily PnL is approaching the configured broker kill-switch threshold."
+
+  - name: t1x_persistence
+    rules:
+      - alert: T1xRecorderDown
+        expr: up{job="t1x-broker-recorder"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "t1x broker database recorder is unreachable"
+          description: "Prometheus cannot scrape t1x-broker-recorder ({{ $labels.instance }}) for more than 1m."
+
+      - alert: T1xRecorderDbDisconnected
+        expr: t1x_recorder_db_connected == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Broker database recorder lost PostgreSQL connectivity"
+          description: "t1x_recorder_db_connected has been 0 for more than 1m."
+
+      - alert: T1xRecorderWriteErrors
+        expr: increase(t1x_recorder_write_errors_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Broker database recorder experienced write errors"
+          description: "Recorder logged {{ $value }} database write error(s) in the last 5m."
