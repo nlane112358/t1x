@@ -15,6 +15,7 @@ from ._core import (
     BarData,
     BayesianMomentumStrategy,
     KalmanIndicatorStrategy,
+    VolatilityManagedReversionStrategy,
 )
 
 
@@ -316,6 +317,46 @@ def bayesian_history_to_dataframe(
                 "target_shares": snap.target_shares,
                 "delta_shares": snap.delta_shares,
                 "is_exit_to_flat": snap.is_exit_to_flat,
+                "traded": snap.traded,
+                "is_warmup": snap.is_warmup,
+            }
+        )
+
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df["time"] = pd.to_datetime(df["time"], utc=True, format="mixed").dt.tz_localize(None)
+        df = df.set_index("time")
+    return df
+
+
+def reversion_history_to_dataframe(
+    strategy: VolatilityManagedReversionStrategy,
+    include_warmup: bool = False,
+) -> pd.DataFrame:
+    """Convert VolatilityManagedReversionStrategy snapshots to a time-indexed DataFrame."""
+    rows = []
+    for snap in strategy.history():
+        if not include_warmup and snap.is_warmup:
+            continue
+        rows.append(
+            {
+                "time": snap.time,
+                "close": snap.close,
+                "log_return": snap.log_return,
+                "z_score": snap.z_score,
+                "fast_evidence": snap.fast_evidence,
+                "fast_conviction": snap.fast_conviction,
+                "dip_boost": snap.dip_boost,
+                "signal": snap.signal,
+                "bar_volatility": snap.bar_volatility,
+                "annual_volatility": snap.annual_volatility,
+                "vol_scale": snap.vol_scale,
+                "target_weight": snap.target_weight,
+                "current_weight": snap.current_weight,
+                "equity": snap.equity,
+                "current_shares": snap.current_shares,
+                "target_shares": snap.target_shares,
+                "delta_shares": snap.delta_shares,
                 "traded": snap.traded,
                 "is_warmup": snap.is_warmup,
             }

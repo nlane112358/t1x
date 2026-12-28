@@ -25,7 +25,8 @@ add_library(strategy_core STATIC
     src/strategies/sma_crossover.cpp
     src/strategies/kalman_indicator.cpp
     src/strategies/adaptive_trend.cpp
-    src/strategies/bayesian_momentum.cpp)
+    src/strategies/bayesian_momentum.cpp
+    src/strategies/vol_managed_reversion.cpp)
 target_include_directories(strategy_core PUBLIC include)
 target_link_libraries(strategy_core PUBLIC
     Boost::system

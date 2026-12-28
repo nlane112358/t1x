@@ -270,6 +270,41 @@ class PythonBindingsBacktestTests(unittest.TestCase):
         for col in ("conviction", "entropy_bits", "information_gain_bits", "jsd_bits", "target_weight"):
             self.assertIn(col, hist_df.columns)
 
+    def test_levered_allocator_long_short_and_vol_managed_reversion(self) -> None:
+        self.assertIn("vol_managed_reversion", tb.registered_strategies())
+        w_lev = tb.allocate_bayesian_portfolio(
+            [0.5, 0.5], [0.10, 0.10], [0.01, 0.0, 0.0, 0.01],
+            target_volatility=0.18, use_conviction_budget=False, volatility_floor=0.05, max_leverage=3.0,
+        )
+        self.assertGreater(sum(w_lev), 1.0)
+        self.assertLessEqual(sum(w_lev), 3.0 + 1e-12)
+
+        w_ls = tb.allocate_bayesian_long_short(
+            [0.6, -0.6], [0.10, 0.10], [0.01, 0.0, 0.0, 0.01],
+            target_volatility=0.18, use_conviction_budget=False, volatility_floor=0.05, max_leverage=3.0,
+        )
+        self.assertGreater(w_ls[0], 0.0)
+        self.assertLess(w_ls[1], 0.0)
+        self.assertAlmostEqual(w_ls[0], -w_ls[1], places=12)
+        self.assertTrue(tb.should_rebalance_jsd([0.0, 0.0], w_lev, 0.005, max_leverage=3.0))
+
+        bars = _make_synthetic_bars(240)
+        strat = tb.VolatilityManagedReversionStrategy(
+            {"id": "vmr-spy", "symbol": "SPY", "target_volatility": 0.18, "max_weight": 2.0}
+        )
+        bt_cfg = tb.BacktestConfig()
+        bt_cfg.initial_cash = 100_000.0
+        bt_cfg.warmup_bars = 50
+        bt_cfg.bars_per_year = 252.0
+        res = tb.run_backtest(strat, tb.ContractSpec.stock("SPY"), bars, bt_cfg)
+        self.assertEqual(res.metrics.traded_bars, 190)
+        self.assertGreater(res.metrics.total_fills, 0)
+
+        rdf = tb.reversion_history_to_dataframe(strat, include_warmup=False)
+        self.assertEqual(len(rdf), 190)
+        for col in ("fast_conviction", "dip_boost", "signal", "vol_scale", "target_weight"):
+            self.assertIn(col, rdf.columns)
+
 
 if __name__ == "__main__":
     unittest.main()

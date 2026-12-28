@@ -3,6 +3,7 @@
 #include "strategy/portfolio/bayesian_allocator.hpp"
 #include "strategy/registry.hpp"
 #include "strategy/strategies/bayesian_momentum.hpp"
+#include "strategy/strategies/vol_managed_reversion.hpp"
 
 #include <gtest/gtest.h>
 
@@ -269,6 +270,71 @@ TEST(BayesianMomentumTest, PosteriorSizingVolatilityFloorAndHysteresis) {
     ASSERT_TRUE(good_post.has_value()) << good_post.error();
     EXPECT_EQ(good_post->sizing, ConvictionSizing::Posterior);
     EXPECT_EQ(good_post->rebalance_every_bars, 5u);
+}
+
+TEST(BayesianMomentumTest, LeveredAllocatorLongShortAndVolManagedReversion) {
+    // Levered long-only allocator targets 18% volatility when max_leverage allows
+    const std::vector<double> states{0.5, 0.5};
+    const std::vector<double> vols{0.10, 0.10};
+    const std::vector<double> cov{0.01, 0.0, 0.0, 0.01};
+    const auto w_lev = allocate_bayesian_portfolio(states, vols, cov, 0.18, false, 0.05, 3.0);
+    const double gross = w_lev[0] + w_lev[1];
+    const double port_vol = std::sqrt(w_lev[0] * w_lev[0] * 0.01 + w_lev[1] * w_lev[1] * 0.01);
+    EXPECT_GT(gross, 1.0);
+    EXPECT_LE(gross, 3.0 + 1e-12);
+    EXPECT_NEAR(port_vol, 0.18, 1e-9);
+
+    // Long/short signed allocator respects opposite signs, vol target, and gross cap
+    const std::vector<double> ls_states{0.6, -0.6};
+    const auto w_ls = allocate_bayesian_long_short(ls_states, vols, cov, 0.18, false, 0.05, 3.0);
+    EXPECT_GT(w_ls[0], 0.0);
+    EXPECT_LT(w_ls[1], 0.0);
+    EXPECT_NEAR(w_ls[0], -w_ls[1], 1e-12);
+    EXPECT_NEAR(
+        std::sqrt(w_ls[0] * w_ls[0] * 0.01 + w_ls[1] * w_ls[1] * 0.01),
+        0.18,
+        1e-9);
+
+    // Levered JSD stays well-defined when gross > 1.0
+    EXPECT_FALSE(should_rebalance_jsd(w_lev, w_lev, 0.005, 3.0));
+    EXPECT_TRUE(should_rebalance_jsd(std::vector<double>{0.0, 0.0}, w_lev, 0.005, 3.0));
+
+    // VolatilityManagedReversionStrategy registered & runs end-to-end with leverage
+    ASSERT_TRUE(StrategyRegistry::global().contains("vol_managed_reversion"));
+    auto created = StrategyRegistry::global().create(
+        "vol_managed_reversion",
+        nlohmann::json{
+            {"id", "vmr-spy"},
+            {"symbol", "SPY"},
+            {"fast_half_life", 3.0},
+            {"fast_sensitivity", 0.30},
+            {"evidence_model", "student_t"},
+            {"student_t_df", 5.0},
+            {"base_weight", 0.85},
+            {"reversion_gain", 1.5},
+            {"entry_oversold", 0.20},
+            {"target_volatility", 0.18},
+            {"max_weight", 2.0},
+            {"rebalance_band", 0.05},
+        });
+    ASSERT_TRUE(created.has_value()) << created.error();
+    auto* strat = dynamic_cast<VolatilityManagedReversionStrategy*>(created->get());
+    ASSERT_NE(strat, nullptr);
+
+    const auto bars = make_trending_bars(200);
+    BacktestConfig cfg{};
+    cfg.initial_cash = 100000.0;
+    cfg.warmup_bars = 40;
+    cfg.bars_per_year = 252.0;
+
+    const auto res = run_backtest(*strat, ContractSpec::stock("SPY"), bars, cfg);
+    ASSERT_TRUE(res.has_value()) << res.error();
+    EXPECT_EQ(res->metrics.traded_bars, 160u);
+    EXPECT_GT(res->metrics.total_fills, 0u);
+    for (const auto& snap : strat->history()) {
+        EXPECT_GE(snap.target_weight, 0.0);
+        EXPECT_LE(snap.target_weight, 2.0 + 1e-12);
+    }
 }
 
 } // namespace

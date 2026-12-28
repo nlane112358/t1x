@@ -14,6 +14,7 @@
 #include "strategy/strategies/bayesian_momentum.hpp"
 #include "strategy/strategies/kalman_indicator.hpp"
 #include "strategy/strategies/sma_crossover.hpp"
+#include "strategy/strategies/vol_managed_reversion.hpp"
 #include "strategy/strategy.hpp"
 #include "strategy/types.hpp"
 
@@ -1017,31 +1018,62 @@ PYBIND11_MODULE(_core, m) {
            const std::vector<double>& covariance_row_major,
            double target_volatility,
            bool use_conviction_budget,
-           double volatility_floor) {
+           double volatility_floor,
+           double max_leverage) {
             return portfolio::allocate_bayesian_portfolio(
                 states,
                 volatility,
                 covariance_row_major,
                 target_volatility,
                 use_conviction_budget,
-                volatility_floor);
+                volatility_floor,
+                max_leverage);
         },
         py::arg("states"),
         py::arg("volatility"),
         py::arg("covariance_row_major"),
         py::arg("target_volatility") = 0.15,
         py::arg("use_conviction_budget") = false,
-        py::arg("volatility_floor") = 0.05);
+        py::arg("volatility_floor") = 0.05,
+        py::arg("max_leverage") = 1.0);
+    m.def(
+        "allocate_bayesian_long_short",
+        [](const std::vector<double>& states,
+           const std::vector<double>& volatility,
+           const std::vector<double>& covariance_row_major,
+           double target_volatility,
+           bool use_conviction_budget,
+           double volatility_floor,
+           double max_leverage) {
+            return portfolio::allocate_bayesian_long_short(
+                states,
+                volatility,
+                covariance_row_major,
+                target_volatility,
+                use_conviction_budget,
+                volatility_floor,
+                max_leverage);
+        },
+        py::arg("states"),
+        py::arg("volatility"),
+        py::arg("covariance_row_major"),
+        py::arg("target_volatility") = 0.18,
+        py::arg("use_conviction_budget") = false,
+        py::arg("volatility_floor") = 0.05,
+        py::arg("max_leverage") = 3.0);
     m.def(
         "should_rebalance_jsd",
         [](const std::vector<double>& actual_weights,
            const std::vector<double>& target_weights,
-           double threshold) {
-            return portfolio::should_rebalance_jsd(actual_weights, target_weights, threshold);
+           double threshold,
+           double max_leverage) {
+            return portfolio::should_rebalance_jsd(
+                actual_weights, target_weights, threshold, max_leverage);
         },
         py::arg("actual_weights"),
         py::arg("target_weights"),
-        py::arg("threshold") = 0.005);
+        py::arg("threshold") = 0.005,
+        py::arg("max_leverage") = 1.0);
 
     py::class_<BayesianMomentumSnapshot>(m, "BayesianMomentumSnapshot")
         .def_readonly("time", &BayesianMomentumSnapshot::time)
@@ -1079,6 +1111,45 @@ PYBIND11_MODULE(_core, m) {
         .def("conviction", [](const BayesianMomentumStrategy& s) { return s.model().state(); })
         .def("persistence", [](const BayesianMomentumStrategy& s) { return s.model().persistence(); })
         .def("annual_volatility", [](const BayesianMomentumStrategy& s) { return s.volatility().annualized(); });
+
+    py::class_<VolManagedReversionSnapshot>(m, "VolManagedReversionSnapshot")
+        .def_readonly("time", &VolManagedReversionSnapshot::time)
+        .def_readonly("close", &VolManagedReversionSnapshot::close)
+        .def_readonly("log_return", &VolManagedReversionSnapshot::log_return)
+        .def_readonly("z_score", &VolManagedReversionSnapshot::z_score)
+        .def_readonly("fast_evidence", &VolManagedReversionSnapshot::fast_evidence)
+        .def_readonly("fast_conviction", &VolManagedReversionSnapshot::fast_conviction)
+        .def_readonly("dip_boost", &VolManagedReversionSnapshot::dip_boost)
+        .def_readonly("signal", &VolManagedReversionSnapshot::signal)
+        .def_readonly("bar_volatility", &VolManagedReversionSnapshot::bar_volatility)
+        .def_readonly("annual_volatility", &VolManagedReversionSnapshot::annual_volatility)
+        .def_readonly("vol_scale", &VolManagedReversionSnapshot::vol_scale)
+        .def_readonly("target_weight", &VolManagedReversionSnapshot::target_weight)
+        .def_readonly("current_weight", &VolManagedReversionSnapshot::current_weight)
+        .def_readonly("equity", &VolManagedReversionSnapshot::equity)
+        .def_readonly("current_shares", &VolManagedReversionSnapshot::current_shares)
+        .def_readonly("target_shares", &VolManagedReversionSnapshot::target_shares)
+        .def_readonly("delta_shares", &VolManagedReversionSnapshot::delta_shares)
+        .def_readonly("traded", &VolManagedReversionSnapshot::traded)
+        .def_readonly("is_warmup", &VolManagedReversionSnapshot::is_warmup);
+
+    py::class_<VolatilityManagedReversionStrategy, Strategy>(
+        m, "VolatilityManagedReversionStrategy")
+        .def(
+            py::init([](py::handle cfg_obj) {
+                const auto cfg = unwrap_or_throw(
+                    VolatilityManagedReversionStrategy::parse_config(py_to_json(cfg_obj)));
+                return std::make_unique<VolatilityManagedReversionStrategy>(cfg);
+            }),
+            py::arg("config") = py::dict())
+        .def("history", &VolatilityManagedReversionStrategy::history)
+        .def("clear_history", &VolatilityManagedReversionStrategy::clear_history)
+        .def("fast_conviction", [](const VolatilityManagedReversionStrategy& s) {
+            return s.fast_filter().state();
+        })
+        .def("annual_volatility", [](const VolatilityManagedReversionStrategy& s) {
+            return s.volatility().annualized();
+        });
 
     m.def(
         "registered_strategies",

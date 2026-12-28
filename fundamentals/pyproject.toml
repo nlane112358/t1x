@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "t1x-fundamentals"
+version = "0.1.0"
+description = "Point-in-time SEC EDGAR raw filings ingester, XBRL normalizer, factor engine, and cross-sectional long-only backtester"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+notebook = [
+    "yfinance>=0.2.40",
+    "matplotlib>=3.8",
+    "jupyter>=1.0",
+    "nbconvert>=7.16",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["t1x_fundamentals*"]
