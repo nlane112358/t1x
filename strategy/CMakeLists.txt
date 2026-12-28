@@ -24,7 +24,8 @@ add_library(strategy_core STATIC
     src/engine.cpp
     src/strategies/sma_crossover.cpp
     src/strategies/kalman_indicator.cpp
-    src/strategies/adaptive_trend.cpp)
+    src/strategies/adaptive_trend.cpp
+    src/strategies/bayesian_momentum.cpp)
 target_include_directories(strategy_core PUBLIC include)
 target_link_libraries(strategy_core PUBLIC
     Boost::system
@@ -54,6 +55,7 @@ if(BUILD_TESTING)
         tests/test_sma_strategy.cpp
         tests/test_kalman_and_backtest.cpp
         tests/test_adaptive_kalman.cpp
+        tests/test_bayesian_momentum.cpp
         tests/test_ipc_client.cpp)
     target_include_directories(strategy_tests PRIVATE tests)
     target_link_libraries(strategy_tests PRIVATE

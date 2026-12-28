@@ -5,3 +5,6 @@ Testing/
 
 # Local environment
 .env
+
+# Editor settings
+.vscode/

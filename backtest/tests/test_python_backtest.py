@@ -210,6 +210,66 @@ class PythonBindingsBacktestTests(unittest.TestCase):
         cdf_alloc = tb.Allocator(cdf_cfg)
         self.assertAlmostEqual(cdf_alloc.evaluate_score(0.0, 0.15, 0.0).signal, 0.50, places=12)
 
+    def test_bayesian_momentum_model_allocator_and_strategy(self) -> None:
+        self.assertIn("bayesian_momentum", tb.registered_strategies())
+        self.assertAlmostEqual(tb.hyperbolic_add(0.5, 0.5), 0.8, places=12)
+        self.assertAlmostEqual(tb.two_asset_jsd_bits(0.0, 0.01), 0.00502, places=4)
+        self.assertAlmostEqual(tb.information_gain_bits(0.8), 0.531, places=3)
+        self.assertFalse(tb.should_rebalance_jsd([0.0], [0.005], 0.005))
+        self.assertTrue(tb.should_rebalance_jsd([0.0], [0.010], 0.005))
+
+        cfg_m = tb.BayesianMomentumConfig()
+        cfg_m.half_life = 10.0
+        cfg_m.sensitivity = 0.2
+        cfg_m.evidence_model = tb.EvidenceModel.StudentT
+        cfg_m.student_t_df = 5.0
+        model = tb.BayesianMomentum(cfg_m)
+        self.assertLess(model.evidence(20.0), model.evidence(2.0))
+        self.assertGreater(model.update(1.0), 0.0)
+
+        vols = [0.18, 0.16, 0.15, 0.14, 0.22, 0.08]
+        cov = [vols[i] ** 2 if i == j else 0.0 for i in range(6) for j in range(6)]
+        w = tb.allocate_bayesian_portfolio(
+            [0.85, 0.65, 0.40, -0.30, 0.20, -0.60],
+            vols,
+            cov,
+            target_volatility=0.50,
+            use_conviction_budget=True,
+        )
+        self.assertAlmostEqual(sum(w), 0.85, places=12)
+        self.assertAlmostEqual(w[0], 0.325, places=3)
+
+        # Verify posterior probability sizing and default vol floor (0.05)
+        self.assertAlmostEqual(tb.conviction_to_sizing(0.0, tb.ConvictionSizing.Posterior), 0.5, places=12)
+        self.assertAlmostEqual(tb.conviction_to_sizing(0.5, tb.ConvictionSizing.Posterior), 0.75, places=12)
+        wf = tb.allocate_bayesian_portfolio([0.5, 0.5], [0.01, 0.20], [0.0001, 0.0, 0.0, 0.04], target_volatility=0.15)
+        self.assertAlmostEqual(wf[0], 0.80, places=9)
+
+        bars = _make_synthetic_bars(240)
+        strat = tb.BayesianMomentumStrategy(
+            {
+                "id": "bayes-spy",
+                "symbol": "SPY",
+                "half_life": 90.0,
+                "sensitivity": 0.05,
+                "sizing": "posterior",
+                "jsd_threshold": 0.02,
+                "volatility_half_life": 60.0,
+            }
+        )
+        bt_cfg = tb.BacktestConfig()
+        bt_cfg.initial_cash = 100_000.0
+        bt_cfg.warmup_bars = 50
+        bt_cfg.bars_per_year = 252.0
+        res = tb.run_backtest(strat, tb.ContractSpec.stock("SPY"), bars, bt_cfg)
+        self.assertEqual(res.metrics.traded_bars, 190)
+        self.assertGreater(res.metrics.total_fills, 0)
+
+        hist_df = tb.bayesian_history_to_dataframe(strat, include_warmup=False)
+        self.assertEqual(len(hist_df), 190)
+        for col in ("conviction", "entropy_bits", "information_gain_bits", "jsd_bits", "target_weight"):
+            self.assertIn(col, hist_df.columns)
+
 
 if __name__ == "__main__":
     unittest.main()

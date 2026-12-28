@@ -2,13 +2,16 @@
 #include "strategy/execution/rebalancer.hpp"
 #include "strategy/indicator.hpp"
 #include "strategy/kalman.hpp"
+#include "strategy/models/bayesian_momentum.hpp"
 #include "strategy/models/kalman.hpp"
 #include "strategy/models/kalman_ensemble.hpp"
 #include "strategy/models/volatility.hpp"
 #include "strategy/portfolio/allocator.hpp"
+#include "strategy/portfolio/bayesian_allocator.hpp"
 #include "strategy/portfolio/drawdown.hpp"
 #include "strategy/registry.hpp"
 #include "strategy/strategies/adaptive_trend.hpp"
+#include "strategy/strategies/bayesian_momentum.hpp"
 #include "strategy/strategies/kalman_indicator.hpp"
 #include "strategy/strategies/sma_crossover.hpp"
 #include "strategy/strategy.hpp"
@@ -947,6 +950,135 @@ PYBIND11_MODULE(_core, m) {
         .def("last_estimate", [](const AdaptiveTrendStrategy& s) { return s.filter().last_estimate(); })
         .def("annual_volatility", [](const AdaptiveTrendStrategy& s) { return s.volatility().annualized(); })
         .def("drawdown_state", [](const AdaptiveTrendStrategy& s) { return s.drawdown().state(); });
+
+    // --- Hyperbolic Bayesian Momentum Model, Allocator & Strategy ---
+    py::enum_<models::EvidenceModel>(m, "EvidenceModel")
+        .value("Gaussian", models::EvidenceModel::Gaussian)
+        .value("StudentT", models::EvidenceModel::StudentT);
+
+    py::enum_<models::ConvictionSizing>(m, "ConvictionSizing")
+        .value("Linear", models::ConvictionSizing::Linear)
+        .value("Quadratic", models::ConvictionSizing::Quadratic)
+        .value("Information", models::ConvictionSizing::Information)
+        .value("Posterior", models::ConvictionSizing::Posterior);
+
+    py::class_<models::BayesianMomentumConfig>(m, "BayesianMomentumConfig")
+        .def(py::init<>())
+        .def_readwrite("half_life", &models::BayesianMomentumConfig::half_life)
+        .def_readwrite("sensitivity", &models::BayesianMomentumConfig::sensitivity)
+        .def_readwrite("evidence_model", &models::BayesianMomentumConfig::evidence_model)
+        .def_readwrite("student_t_df", &models::BayesianMomentumConfig::student_t_df);
+
+    py::class_<models::BayesianMomentum>(m, "BayesianMomentum")
+        .def(
+            py::init<models::BayesianMomentumConfig>(),
+            py::arg("config") = models::BayesianMomentumConfig{})
+        .def("reset", &models::BayesianMomentum::reset)
+        .def("evidence", &models::BayesianMomentum::evidence, py::arg("z"))
+        .def("update", &models::BayesianMomentum::update, py::arg("z"))
+        .def("state", &models::BayesianMomentum::state)
+        .def("persistence", &models::BayesianMomentum::persistence)
+        .def("sensitivity", &models::BayesianMomentum::sensitivity)
+        .def("half_life", &models::BayesianMomentum::half_life)
+        .def("last_evidence", &models::BayesianMomentum::last_evidence)
+        .def("updates", &models::BayesianMomentum::updates)
+        .def("probability_bull", &models::BayesianMomentum::probability_bull)
+        .def("log_odds", &models::BayesianMomentum::log_odds)
+        .def("entropy_bits", &models::BayesianMomentum::entropy_bits)
+        .def("information_gain_bits", &models::BayesianMomentum::information_gain_bits)
+        .def_static("compute_persistence", &models::BayesianMomentum::compute_persistence, py::arg("half_life"));
+
+    m.def("hyperbolic_add", &models::hyperbolic_add, py::arg("a"), py::arg("b"));
+    m.def("binary_entropy_bits", &models::binary_entropy_bits, py::arg("m"));
+    m.def("information_gain_bits", &models::information_gain_bits, py::arg("m"));
+    m.def(
+        "conviction_to_sizing",
+        &models::conviction_to_sizing,
+        py::arg("m"),
+        py::arg("mode") = models::ConvictionSizing::Posterior,
+        py::arg("allow_short") = false,
+        py::arg("posterior_gain") = 2.0);
+    m.def(
+        "jensen_shannon_divergence_bits",
+        [](const std::vector<double>& p, const std::vector<double>& q) {
+            return models::jensen_shannon_divergence_bits(p, q);
+        },
+        py::arg("p"),
+        py::arg("q"));
+    m.def(
+        "two_asset_jsd_bits",
+        &models::two_asset_jsd_bits,
+        py::arg("actual_weight"),
+        py::arg("target_weight"));
+    m.def(
+        "allocate_bayesian_portfolio",
+        [](const std::vector<double>& states,
+           const std::vector<double>& volatility,
+           const std::vector<double>& covariance_row_major,
+           double target_volatility,
+           bool use_conviction_budget,
+           double volatility_floor) {
+            return portfolio::allocate_bayesian_portfolio(
+                states,
+                volatility,
+                covariance_row_major,
+                target_volatility,
+                use_conviction_budget,
+                volatility_floor);
+        },
+        py::arg("states"),
+        py::arg("volatility"),
+        py::arg("covariance_row_major"),
+        py::arg("target_volatility") = 0.15,
+        py::arg("use_conviction_budget") = false,
+        py::arg("volatility_floor") = 0.05);
+    m.def(
+        "should_rebalance_jsd",
+        [](const std::vector<double>& actual_weights,
+           const std::vector<double>& target_weights,
+           double threshold) {
+            return portfolio::should_rebalance_jsd(actual_weights, target_weights, threshold);
+        },
+        py::arg("actual_weights"),
+        py::arg("target_weights"),
+        py::arg("threshold") = 0.005);
+
+    py::class_<BayesianMomentumSnapshot>(m, "BayesianMomentumSnapshot")
+        .def_readonly("time", &BayesianMomentumSnapshot::time)
+        .def_readonly("close", &BayesianMomentumSnapshot::close)
+        .def_readonly("log_return", &BayesianMomentumSnapshot::log_return)
+        .def_readonly("z_score", &BayesianMomentumSnapshot::z_score)
+        .def_readonly("evidence", &BayesianMomentumSnapshot::evidence)
+        .def_readonly("conviction", &BayesianMomentumSnapshot::conviction)
+        .def_readonly("entropy_bits", &BayesianMomentumSnapshot::entropy_bits)
+        .def_readonly("information_gain_bits", &BayesianMomentumSnapshot::information_gain_bits)
+        .def_readonly("bar_volatility", &BayesianMomentumSnapshot::bar_volatility)
+        .def_readonly("annual_volatility", &BayesianMomentumSnapshot::annual_volatility)
+        .def_readonly("vol_scale", &BayesianMomentumSnapshot::vol_scale)
+        .def_readonly("target_weight", &BayesianMomentumSnapshot::target_weight)
+        .def_readonly("current_weight", &BayesianMomentumSnapshot::current_weight)
+        .def_readonly("jsd_bits", &BayesianMomentumSnapshot::jsd_bits)
+        .def_readonly("equity", &BayesianMomentumSnapshot::equity)
+        .def_readonly("current_shares", &BayesianMomentumSnapshot::current_shares)
+        .def_readonly("target_shares", &BayesianMomentumSnapshot::target_shares)
+        .def_readonly("delta_shares", &BayesianMomentumSnapshot::delta_shares)
+        .def_readonly("is_exit_to_flat", &BayesianMomentumSnapshot::is_exit_to_flat)
+        .def_readonly("traded", &BayesianMomentumSnapshot::traded)
+        .def_readonly("is_warmup", &BayesianMomentumSnapshot::is_warmup);
+
+    py::class_<BayesianMomentumStrategy, Strategy>(m, "BayesianMomentumStrategy")
+        .def(
+            py::init([](py::handle cfg_obj) {
+                const auto cfg = unwrap_or_throw(
+                    BayesianMomentumStrategy::parse_config(py_to_json(cfg_obj)));
+                return std::make_unique<BayesianMomentumStrategy>(cfg);
+            }),
+            py::arg("config") = py::dict())
+        .def("history", &BayesianMomentumStrategy::history)
+        .def("clear_history", &BayesianMomentumStrategy::clear_history)
+        .def("conviction", [](const BayesianMomentumStrategy& s) { return s.model().state(); })
+        .def("persistence", [](const BayesianMomentumStrategy& s) { return s.model().persistence(); })
+        .def("annual_volatility", [](const BayesianMomentumStrategy& s) { return s.volatility().annualized(); });
 
     m.def(
         "registered_strategies",

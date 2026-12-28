@@ -1,5 +1,6 @@
 #include "strategy/registry.hpp"
 #include "strategy/strategies/adaptive_trend.hpp"
+#include "strategy/strategies/bayesian_momentum.hpp"
 #include "strategy/strategies/kalman_indicator.hpp"
 #include "strategy/strategies/sma_crossover.hpp"
 
@@ -169,6 +170,7 @@ Result<std::unique_ptr<Strategy>> StrategyRegistry::create(
 void register_builtin_strategies(StrategyRegistry& registry) {
     (void)registry.register_type<SmaCrossoverStrategy>("sma_crossover");
     (void)registry.register_type<AdaptiveTrendStrategy>("adaptive_trend");
+    (void)registry.register_type<BayesianMomentumStrategy>("bayesian_momentum");
     (void)registry.register_type<KalmanIndicatorStrategy>("kalman_indicator");
     (void)registry.register_type<KalmanIndicatorStrategy>("kalman");
     (void)registry.register_type<MonitorStrategy>("monitor");

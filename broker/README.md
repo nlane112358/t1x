@@ -5,6 +5,29 @@ connection to IB Gateway, keeps live portfolio positions in memory, and exposes
 a newline-delimited JSON API over a Unix domain socket. The Compose setup runs
 the daemon beside a self-hosted IB Gateway.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    Clients["Clients (strategy_runner, exporter, recorder, socat)"] <-->|"NDJSON over Unix Socket (0660, GID 10001)"| Sock["/run/ibkrd/ibkrd.sock (ibkrd-run volume)"]
+
+    subgraph Daemon["broker (C++23 Daemon)"]
+        Sock <--> IPC["IpcServer (Boost.Asio io_context, 64 KiB line limit)"]
+        IPC -->|"cached reads"| State["WatchState (shared_mutex snapshots)"]
+        IPC -->|"async commands"| Q["CommandQueue (bounded, 128)"]
+        IPC <-->|"subscribe streams"| Bus["EventBus (1024/subscriber)"]
+
+        Q --> TWS["TwsSession (DefaultEWrapper worker thread)"]
+        TWS -->|"updates"| State
+        TWS -->|"publishes"| Bus
+        TWS <--> Risk["RiskEngine (pre-trade & kill-switch)"]
+        TWS <--> Pacing["PacingTracker (rate & line caps)"]
+    end
+
+    TWS <-->|"TCP :4004 (ibkr network)"| GW["ib-gateway (service_healthy)"]
+    GW <--> IBKR["IBKR Servers"]
+```
+
 ## Run with Docker Compose
 
 1. Copy the example environment file and fill in the IBKR credentials:
@@ -86,6 +109,44 @@ printf '%s\n' '{"cmd":"health"}' | socat - UNIX-CONNECT:/tmp/ibkrd.sock
 The query targets default to `/run/ibkrd/ibkrd.sock` inside the `broker`
 container. Set `LOCAL=1` to query a broker running on the host at
 `/tmp/ibkrd.sock` (`socat` must be installed there).
+
+### Request and Event Flow
+
+```mermaid
+sequenceDiagram
+    participant C as IPC Client
+    participant IPC as IpcServer
+    participant S as WatchState
+    participant Q as CommandQueue
+    participant T as TwsSession
+    participant B as EventBus
+    participant G as ib-gateway 4004
+
+    Note over C,S: Cached Snapshot Read
+    C->>IPC: health / positions
+    IPC->>S: snapshot()
+    S-->>IPC: DaemonSnapshot
+    IPC-->>C: ok JSON + newline
+
+    Note over C,G: Live Broker Command RPC
+    C->>IPC: refresh / server_time
+    IPC->>Q: push command + OneShotSlot
+    Q->>T: dequeue command
+    T->>G: TWS API request
+    G-->>T: callback response
+    T-->>IPC: resolve OneShotSlot
+    IPC-->>C: ok JSON + newline
+
+    Note over C,B: Streaming Subscription
+    C->>IPC: subscribe (topics, symbols)
+    IPC->>B: subscribe()
+    IPC-->>C: ok (subscribed true, topics)
+    loop Until unsubscribe or disconnect
+        T->>B: publish(topic, data, symbol)
+        B-->>IPC: wake and drain queue
+        IPC-->>C: NDJSON event line or subscriber_lag if dropped
+    end
+```
 
 ## Run locally and test
 

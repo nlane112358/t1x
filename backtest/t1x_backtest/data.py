@@ -13,6 +13,7 @@ from ._core import (
     BacktestMetrics,
     BacktestResult,
     BarData,
+    BayesianMomentumStrategy,
     KalmanIndicatorStrategy,
 )
 
@@ -273,6 +274,48 @@ def adaptive_history_to_dataframe(
                 "blocked_by_band": snap.blocked_by_band,
                 "blocked_by_schedule": snap.blocked_by_schedule,
                 "is_emergency_reduction": snap.is_emergency_reduction,
+                "traded": snap.traded,
+                "is_warmup": snap.is_warmup,
+            }
+        )
+
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df["time"] = pd.to_datetime(df["time"], utc=True, format="mixed").dt.tz_localize(None)
+        df = df.set_index("time")
+    return df
+
+
+def bayesian_history_to_dataframe(
+    strategy: BayesianMomentumStrategy,
+    include_warmup: bool = False,
+) -> pd.DataFrame:
+    """Convert BayesianMomentumStrategy diagnostic snapshots to a time-indexed DataFrame."""
+    rows = []
+    for snap in strategy.history():
+        if not include_warmup and snap.is_warmup:
+            continue
+        rows.append(
+            {
+                "time": snap.time,
+                "close": snap.close,
+                "log_return": snap.log_return,
+                "z_score": snap.z_score,
+                "evidence": snap.evidence,
+                "conviction": snap.conviction,
+                "entropy_bits": snap.entropy_bits,
+                "information_gain_bits": snap.information_gain_bits,
+                "bar_volatility": snap.bar_volatility,
+                "annual_volatility": snap.annual_volatility,
+                "vol_scale": snap.vol_scale,
+                "target_weight": snap.target_weight,
+                "current_weight": snap.current_weight,
+                "jsd_bits": snap.jsd_bits,
+                "equity": snap.equity,
+                "current_shares": snap.current_shares,
+                "target_shares": snap.target_shares,
+                "delta_shares": snap.delta_shares,
+                "is_exit_to_flat": snap.is_exit_to_flat,
                 "traded": snap.traded,
                 "is_warmup": snap.is_warmup,
             }

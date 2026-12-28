@@ -33,6 +33,115 @@ unit tests and historical replays.
   Type-safe factory registry (`StrategyRegistrar<T>`) enabling strategies to be
   instantiated dynamically from JSON configuration.
 
+```mermaid
+classDiagram
+    class Strategy {
+        <<abstract>>
+        +id() string_view
+        +subscriptions() SubscriptionPlan
+        +receive_unowned_orders() bool
+        +on_start(ctx)
+        +on_warmup_bars(ctx, contract, bars)
+        +on_bar(ctx, event)
+        +on_tick(ctx, event)
+        +on_order_status(ctx, order)
+        +on_execution(ctx, execution)
+        +on_risk(ctx, event)
+        +on_stop(ctx)
+    }
+
+    class SmaCrossoverStrategy
+    class AdaptiveTrendStrategy
+    class BayesianMomentumStrategy
+    class KalmanIndicatorStrategy
+    class MonitorStrategy
+
+    Strategy <|-- SmaCrossoverStrategy
+    Strategy <|-- AdaptiveTrendStrategy
+    Strategy <|-- BayesianMomentumStrategy
+    Strategy <|-- KalmanIndicatorStrategy
+    Strategy <|-- MonitorStrategy
+
+    class StrategyRegistry {
+        +global() StrategyRegistry
+        +register_factory(name, factory)
+        +register_type~T~(name)
+        +create(name, config)
+    }
+
+    class StrategyRegistrar~T~
+
+    StrategyRegistrar ..> StrategyRegistry : registers
+    StrategyRegistry ..> Strategy : creates from JSON
+
+    class StrategyContext {
+        <<abstract>>
+        +is_trading_ready() bool
+        +closed_bars(symbol)
+        +net_position(contract) double
+        +working_orders()
+        +submit_order(req)
+        +cancel_order(order_id)
+        +cancel_strategy_orders()
+    }
+
+    class StrategyEngine {
+        +add_strategy(strategy)
+        +initialize()
+        +process_event(event)
+        +poll_timers()
+        +run(stop_token)
+        +shutdown()
+    }
+
+    class BrokerClient {
+        <<interface>>
+        +health()
+        +positions(refresh)
+        +resolve_contract(spec)
+        +fetch_bars(req)
+        +place_order(req)
+        +cancel_order(order_id)
+        +subscribe_events(topics, symbols)
+    }
+
+    class EventStream {
+        <<interface>>
+        +next_event(timeout)
+        +close()
+    }
+
+    class IpcBrokerClient {
+        -int rpc_fd_
+        +subscribe_events(topics, symbols)
+    }
+
+    class BacktestBrokerClient {
+        +on_next_bar(bar)
+        +record_equity_point(bar)
+    }
+
+    StrategyEngine o-- Strategy : hosts
+    StrategyEngine ..> StrategyContext : passes to hooks
+    StrategyEngine --> BrokerClient : uses
+    BrokerClient ..> EventStream : creates
+    BrokerClient <|.. IpcBrokerClient
+    BrokerClient <|.. BacktestBrokerClient
+```
+
+### Strategy Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Registered : add_strategy
+    Registered --> Running : initialize
+    Running --> Stopped : shutdown or request_stop
+    Running --> Stopped : KillSwitchTripped when configured
+    Running --> Faulted : uncaught exception
+    Stopped --> [*]
+    Faulted --> [*]
+```
+
 ## Build and Test
 
 ```sh

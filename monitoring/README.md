@@ -11,6 +11,28 @@ Self-contained observability and persistence stack for the `broker` daemon in
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    Broker["broker daemon (external)"] --- Sock["broker_ibkrd-run (/run/ibkrd/ibkrd.sock)"]
+
+    subgraph Stack["monitoring Compose Stack"]
+        Sock <-->|"cached RPC + push events"| Exp["broker-exporter (:9108)"]
+        Sock <-->|"30s snapshots + audit events"| Rec["broker-recorder (:9109)"]
+
+        Prom["prometheus (:9090)"] -->|"scrape 10s (/metrics)"| Exp
+        Prom -->|"scrape 15s (/metrics)"| Rec
+        Prom --- Alerts["alerts.yml (eval 15s)"]
+        Prom --- PromVol[("prometheus-data")]
+
+        Rec -->|"write snapshots, orders, executions, events"| PG["postgres (:5432, PostgreSQL 17)"]
+        PG --- PgVol[("postgres-data")]
+
+        Graf["grafana (:3000)"] -->|"t1x-broker-overview.json"| Prom
+        Graf -->|"t1x-trading-history.json"| PG
+        Graf --- GrafVol[("grafana-data")]
+    end
+```
+
 ### Metrics (`broker-exporter` -> `prometheus`)
 - Queries pure in-memory broker snapshots (`health`, `positions`,
   `open_orders`/`executions` with `refresh: false`) and cached `account`/`pnl`
@@ -37,6 +59,108 @@ Tables defined in [`db/init.sql`](db/init.sql):
 | `orders` | Upserted order state keyed by `(client_id, order_id)` (preserves `first_seen_at`) |
 | `executions` | Execution & commission ledger keyed by `exec_id` (late `commission` events enrich rows) |
 | `broker_events` | Append-only audit log of subscribed events (default `order_status,execution,commission,risk,connection`) including full JSON payload (`reason`, `client_order_id`, IBKR error codes/messages) |
+
+Relationships below are logical correlations (no SQL foreign-key constraints are defined in `db/init.sql`):
+
+```mermaid
+erDiagram
+    broker_snapshots {
+        TIMESTAMPTZ ts
+        BOOLEAN connected
+        INTEGER server_version
+        TEXT default_account
+        INTEGER position_count
+        INTEGER open_order_count
+        INTEGER execution_count
+        BOOLEAN trading_enabled
+        BOOLEAN kill_switch_tripped
+        DOUBLE last_daily_pnl
+        DOUBLE last_net_liquidation
+        INTEGER messages_last_1s
+        INTEGER historical_last_10m
+        BIGINT pacing_violations
+    }
+
+    account_snapshots {
+        TIMESTAMPTZ ts PK
+        TEXT account PK
+        TEXT base_currency
+        DOUBLE net_liquidation
+        DOUBLE buying_power
+        DOUBLE total_cash_value
+        JSONB cash_by_currency
+        DOUBLE daily_pnl
+        DOUBLE unrealized_pnl
+        DOUBLE realized_pnl
+    }
+
+    position_snapshots {
+        TIMESTAMPTZ ts PK
+        TEXT account PK
+        BIGINT con_id PK
+        TEXT symbol
+        TEXT sec_type
+        TEXT currency
+        DOUBLE position
+        DOUBLE avg_cost
+        DOUBLE market_value
+        DOUBLE unrealized_pnl
+        DOUBLE realized_pnl
+    }
+
+    orders {
+        INTEGER client_id PK
+        BIGINT order_id PK
+        BIGINT perm_id
+        BIGINT parent_id
+        TEXT client_order_id
+        TEXT account
+        BIGINT con_id
+        TEXT symbol
+        TEXT action
+        TEXT order_type
+        DOUBLE total_quantity
+        TEXT status
+        DOUBLE filled
+        DOUBLE remaining
+        TIMESTAMPTZ first_seen_at
+        TIMESTAMPTZ updated_at
+    }
+
+    executions {
+        TEXT exec_id PK
+        INTEGER client_id
+        BIGINT order_id
+        BIGINT perm_id
+        TEXT client_order_id
+        TEXT account
+        BIGINT con_id
+        TEXT symbol
+        TEXT side
+        DOUBLE shares
+        DOUBLE price
+        DOUBLE commission
+        TEXT commission_currency
+        DOUBLE realized_pnl
+        TIMESTAMPTZ recorded_at
+    }
+
+    broker_events {
+        BIGSERIAL id PK
+        TIMESTAMPTZ ts
+        BIGINT seq
+        TEXT topic
+        TEXT symbol
+        TEXT event_type
+        JSONB payload
+    }
+
+    broker_snapshots ||..o{ account_snapshots : "ts"
+    account_snapshots ||..o{ position_snapshots : "ts, account"
+    orders |o..o{ executions : "client_id, order_id"
+    orders |o..o{ broker_events : "symbol, topic"
+    executions |o..o{ broker_events : "symbol, topic"
+```
 
 Retention: `SNAPSHOT_RETENTION_DAYS=0` retains snapshot history indefinitely by
 default. Setting a positive integer prunes only `broker_snapshots`,
