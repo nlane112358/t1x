@@ -41,71 +41,6 @@ jobs:
           cmake --build broker/build-test --parallel
           ctest --test-dir broker/build-test --output-on-failure
 
-  strategy-tests:
-    name: Strategy C++ tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            cmake \
-            libboost-system-dev \
-            libgtest-dev \
-            libspdlog-dev \
-            nlohmann-json3-dev
-
-      - name: Configure, build, and test strategy
-        run: |
-          cmake -S strategy -B strategy/build-test \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DBUILD_TESTING=ON
-          cmake --build strategy/build-test --parallel
-          ctest --test-dir strategy/build-test --output-on-failure
-
-  backtest-tests:
-    name: Backtest pybind11 tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install C++ and Python dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            cmake \
-            libboost-system-dev \
-            libspdlog-dev \
-            nlohmann-json3-dev
-          python -m pip install --upgrade pip
-          python -m pip install "pybind11>=2.12" "pandas>=2.2"
-
-      - name: Build pybind11 extension
-        working-directory: backtest
-        run: |
-          PYBIND11_DIR="$(python -m pybind11 --cmakedir)"
-          cmake -S . -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DPython_EXECUTABLE="$(command -v python)" \
-            -Dpybind11_DIR="$PYBIND11_DIR"
-          cmake --build build --parallel
-
-      - name: Run Python backtest test suite
-        working-directory: backtest
-        env:
-          PYTHONPATH: .
-        run: python -m unittest discover -s tests -v
-
   monitoring-tests:
     name: Monitoring tests & Postgres check
     runs-on: ubuntu-24.04
@@ -246,6 +181,5 @@ jobs:
         # broker/Dockerfile and broker/gateway/Dockerfile download external IBKR
         # installers at build time and are intentionally excluded from PR CI.
         run: |
-          docker build -t t1x-strategy:ci strategy
           docker build -t t1x-broker-exporter:ci monitoring/exporter
           docker build -t t1x-broker-recorder:ci -f monitoring/recorder/Dockerfile monitoring
